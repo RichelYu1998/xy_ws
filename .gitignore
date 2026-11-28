@@ -39,6 +39,11 @@ file/_srv*.log
 file/_runsh*.log
 file/_pw_*
 
+# ---------- Excel 自动填充产物（备份表格 / 日期缓存状态，含业务数据，绝不入库） ----------
+file/excel_backup/
+file/excel_fill_state.json
+file/*.xlsx.tmp
+
 # ---------- 隧道公网地址（每次启动由 cloudflared 动态生成） ----------
 file/tunnel_url.txt
 
