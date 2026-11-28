@@ -6163,14 +6163,85 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.138  
-**最后更新**: 2026-11-26  
-**下次审查**: 2026-12-26  
+**文档版本**: v5.0.9.139  
+**最后更新**: 2026-11-29  
+**下次审查**: 2026-12-29  
 **维护者**: 小旭数码开发团队
 
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.139 (2026-11-29) - 🔴 **Excel 序列号自动填充常驻：序列号一填，成本 / 售价 / 手续费 / 实际到手 / 预计利润 / 备注自动回填；名称列由静态文本改实时查表公式，新增商品自动显示、商品改名实时跟随；表外预置 5 行 + 孤儿公式清理 + `TODAY()` 日期捕获 + 幂等只填空格；`run.sh` / `run.bat` 启动即带 `--excel-fill`，版本号仍从 README 首条 `### v` 动态读取** - ① [main.py](main.py) 新增 ExcelFill 模块（约 1200 行）：`--excel-fill` 常驻守护线程监听表格变化、`--excel-fill-once` 单次执行、`--excel-fill-rebuild-index` 重建商品索引、`--excel-fill-dry-run` 只算不写，`--excel` / `--json` 指定表格与数据源；② 名称列改为实时查表公式 `=IF($E4="","",IFERROR(INDEX(IDX_名称,MATCH(...))))`，`IDX_名称` 索引表按 JSON 全量重建（新增行插入、失效行清理），表格里一填序列号名称立刻显示，商品改名 / 新增无需重跑填充；③ 序列号命中后逐列回填，只填空格，已有手填值、已有公式一律跳过，重复运行填充数恒为 0（幂等），成本 / 售价 / 电池列的占位符视同空格可覆盖；④ 表外自动预置 5 行查表公式（`_EF_PREFILL_ROWS`），配合 `_ef_prune_orphan_formulas()` 清理表格下方远处遗留的孤儿公式，防止公式无限往下蔓延，汇总行（`SUBTOTAL` / 汇总标签）不当空行预置；⑤ 日期捕获机制：表格被 Excel / WPS 打开时 `TODAY()` 会被 Excel 自己算成当天日期，工具在打开期间把真实日期记进 `file/excel_fill_state.json` 缓存，关闭后回填真实日期，用户手改过的日期永不被覆盖；⑥ 写入安全：`~$` 锁文件残留自动清理、`tasklist` / `pgrep` / `lsof` 三重占用探测、每次写入前备份到 `file/excel_backup`、先写 `.tmp` 再 `os.replace()` 原子替换；⑦ 代码规范：`_ef_sync_index` 由 111 行拆到 70 行，抽出 `_ef_clear_stale_index_rows()` / `_ef_update_index_row()` / `_ef_prefill_blank_row()` / `_ef_data_row_context()` / `_ef_data_row_cells()`，4 处静默 `except pass` 改 `_swallow_exc()` 记 DEBUG 日志，3 处裸超时 `8` 改 `_EF_PROBE_TIMEOUT`（`EXCEL_FILL_PROBE_TIMEOUT` 可覆盖）；⑧ `.venv/bin/python test/code_style_check.py` 0 违规退出码 0，`main.py` 编译通过，实测 126 条商品 / 3 张表（闲鱼两表 + 小红书）连续两次运行第二次填充 0 个单元格
+
+#### 更新内容: 「手工复制粘贴商品信息」作废，改为「序列号一填全列自动回填」
+
+| 场景 | 旧做法 | 新做法 |
+|---|---|---|
+| 名称列 | 手打或复制商品名，改名后表格还是旧名 | 实时查表公式，索引重建后自动跟随 |
+| 成本 / 售价 / 利润 | 逐行手工抄，漏行就得回头翻 | 序列号命中即回填，只填空格不动手填值 |
+| 表格被占用 | 直接写盘，Excel 打开时写坏文件 | 锁文件 + 进程 + lsof 三重探测，占用就跳过 |
+| 重复执行 | 每次重写，手改的日期 / 备注被冲掉 | 幂等填充，已有值一律跳过 |
+| 日期 | `TODAY()` 打开才算，事后变成「跑那天」 | 打开时捕获真实日期缓存，关闭后回填 |
+
+**修复日期**: 2026-11-29
+**修复类型**: ✨ 新功能 + 🐛 缺陷修复 + 📝 文档更新
+**影响文件**: [main.py](main.py), [run.sh](run.sh), [run.bat](run.bat), [dist/package.json](dist/package.json), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: f631374e
+**变更统计**: +1330行 -39行
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. ✨ 序列号命中自动回填（只填空格 + 幂等） (✨新功能)
+
+**问题描述**:
+- **现象**: 每天新增几十台机器，序列号、名称、成本、售价、手续费、实际到手、预计利润、备注要逐行手工抄，漏一行就得回头翻 JSON
+- **根因**: 表格只是手工台账，与 `file/*.json` 商品数据没有任何联动，序列号是唯一可靠的关联键
+- **影响范围**: 闲鱼 / 小红书全部在售表格
+
+**修复方案**:
+- **技术实现**: `_ef_serial_key()` 归一化序列号（去空格、补零对齐），`_ef_fill_sheet()` 按行扫描，命中即调用 `_ef_data_row_cells()` 逐列填充；只填空格，`_ef_is_formula()` / `_ef_is_blank()` 判定已有值一律跳过，成本 / 售价 / 电池的 `0` 占位符视同空格可覆盖
+- **参考位置**: [main.py](main.py) 的 `_ef_fill_sheet()` / `_ef_data_row_cells()`
+
+**测试验证**:
+- ✅ 126 条商品 × 3 张表，命中行全部补齐
+- ✅ 同一文件连续跑两次，第二次「填充 0 个单元格」，幂等成立
+- ✅ 手填备注 / 手改日期在重复运行后原样保留
+
+##### 2. ✨ 名称列改实时查表公式 + 表外预置 (✨新功能)
+
+**问题描述**:
+- **现象**: 旧做法名称是静态文本，JSON 里新增商品后表格不会自己出现；商品改名后表格仍是旧名
+- **根因**: 名称列没有和 `IDX_名称` 索引表建立公式关联，只能靠人重跑填充
+- **影响范围**: 三张表的名称列、表格下方空白区
+
+**修复方案**:
+- **技术实现**: `_ef_name_formula()` 生成 `=IF($E4="","",IFERROR(INDEX(IDX_名称,MATCH(...))))`，序列号为空显示空、序列号不存在显示空；`_ef_sync_index()` 按 JSON 重建索引（新增行插入、失效行清理，拆出 `_ef_clear_stale_index_rows()` / `_ef_update_index_row()`）；表外按 `_EF_PREFILL_ROWS = 5` 预置公式，`_ef_prune_orphan_formulas()` 清理远处孤儿公式
+- **参考位置**: [main.py](main.py) 的 `_ef_name_formula()` / `_ef_sync_index()` / `_ef_prefill_blank_row()`
+
+**测试验证**:
+- ✅ 新增商品写进 JSON 后，索引新增行、表格对应行名称自动出现
+- ✅ 表外预置行填序列号即出名称与日期，未填序列号显示空
+- ✅ 汇总行（`SUBTOTAL` / 汇总标签）不被当成可预置空行
+
+##### 3. 🐛 日期捕获 + 写入安全（占用探测 / 备份 / 原子替换） (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: `TODAY()` 公式只有在 Excel 打开时才算出日期，事后回看变成「跑填充那天」；表格被 Excel 打开时直接写盘会把文件写坏
+- **根因**: 公式没有落成静态值的机会；写盘没有占用判断与原子性保证
+- **影响范围**: 时间列、`file/excel_backup`、`file/excel_fill_state.json`
+
+**修复方案**:
+- **技术实现**: 打开期间 `_ef_capture_open_dates()` 把 `TODAY()` 换成当天真实日期并写状态文件缓存，关闭后按缓存回填；`_ef_file_in_use()` 用 `~$` 锁文件 + `_ef_office_process_running()`（`tasklist` / `pgrep`）+ `lsof` 三重探测；`_ef_save_workbook()` 先备份到 `file/excel_backup`，再写 `.tmp` 后 `os.replace()` 原子替换
+- **参考位置**: [main.py](main.py) 的 `_ef_capture_open_dates()` / `_ef_file_in_use()` / `_ef_save_workbook()`
+
+**测试验证**:
+- ✅ Excel 打开表格时运行，日期进缓存不写盘；关闭后自动回填真实日期
+- ✅ 残留 `~$` 锁文件且 Excel 未运行时自动清理并继续
+- ✅ 每次写入生成一份 `file/excel_backup` 备份，失败可回滚
+
+---
 
 ### v5.0.9.138 (2026-11-26) - 🔴 **极小屏抖动根除 + changelog 接口零占位：≤200px 档位新增「同视口连采两次」幂等自检，根除 `navbarHeight` 在 80px / 95px 之间翻转导致的偶发失败；changelog API 用 `--diff-merges=first-parent` + `diff-tree -m` 补全合并提交真实文件，`无文件变更` 收进占位符统一拦截；全量 480 版本 / 1189 变更项复核零空值零占位** - ① [test/browser_adapt_test.py](test/browser_adapt_test.py) 新增 `JITTER_MAX_WIDTH = 200.0` 与 `JITTER_KEYS`（`navbarHeight` / `paddingTop` / 品牌左右边界与中心 / 根字号）+ `_check_stability()`：宽度 ≤200px 档位同一视口连采两次，任一核心字段偏差超 `EDGE_TOLERANCE` 即判「抖动失败」；② 新增 `METRICS_READ_JS` 只读采集版（去掉补发 `resize` 那行），第二次采集不触发前端 250ms 防抖，自检成本近乎为零，总耗时仍稳在 7.5~8.9s；③ [main.py](main.py) 的 `git log --numstat` 采集新增 `--diff-merges=first-parent` 优先参数，老版本 Git 自动回退默认行为保证兼容；④ 新增 `_git_commit_files()`：用 `git diff-tree -r -m --name-only` 二次补取合并提交真实差异文件，修掉「影响文件」退化成「无文件变更」占位；⑤ 兜底链改为「Git 真实文件 → README `affected_files` → `版本标记提交 xxx（Git 记录该提交无文件级差异）`」，并把 `无文件变更` 加入 `_placeholder_tokens` 统一拦截；⑥ 全量复核 `/api/changelog`：480 个版本 / 1189 个变更项，空 `changes` 0、`commit` 非哈希 0、`meta` 空或占位 0、变更项缺字段 0、`problem` / `solution` 占位 0，v2.0.2 第 5 条的「无文件变更」已换成 `.idea/*` 三个真实文件；⑦ `PY-CORE-011` 补「零空 changes / 零占位符 / 合并提交文件」三条清单 + 两条反面案例，`PY-CORE-059` 补「极小屏抖动自检」断言、落地清单、两条坑表与判定标准；⑧ `.venv/bin/python test/browser_adapt_test.py` 273 项全绿 8.88s 退出码 0，`.venv/bin/python test/code_style_check.py` 0 违规退出码 0，`.venv/bin/python test/generate_docx.py` 重生成 [skill.docx](skill.docx)
 
