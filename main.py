@@ -9521,6 +9521,10 @@ class WegoScraper:
         }
         
         FileManager.write_json(new_filename, output_data)
+        try:
+            _ef_notify_scrape()
+        except Exception as _ef_exc:  # [HANDLED]
+            _swallow_exc('_ef_notify_scrape()', _ef_exc)
         print(f'数据已保存到 {new_filename}')
         print(f'成功获取 {total_count} 个商品')
         print(f'售价 >= 599 的商品: {high_price_count} 个')
@@ -11658,6 +11662,1167 @@ class DependencyAuditor:
 # Current threat level: MEDIUM (sufficient for internal tools)
 # For public-facing apps: Enable full CSRF protection above
 
+# ============================================================
+# Excel 序列号自动填充（原 excel_fill.py 已并入本文件）
+#   run.sh / run.bat 启动服务时自动运行，默认常驻监听：
+#   表格保存后、或爬虫写入当天 JSON 后，自动同步「商品索引」并填充目标子表
+#   目标子表：闲鱼（关你西红柿 / 困了就睡）、小红书（小狗留声机）
+#   排除子表：大于600微购商城
+# ============================================================
+_EF_HEADERS = (
+    '名称', '电池', '内存', '颜色', '序列号', '成本', '售价',
+    '手续费', '实际到手', '预计利润', '备注', '时间', '商品描述', '状态',
+)
+_EF_FORMULA_HEADERS = ('手续费', '实际到手', '预计利润')
+_EF_INDEX_SHEET = '商品索引'
+_EF_SKIP_SHEETS = ('大于600微购商城',)
+_EF_TIME_FORMAT = 'yyyy"年"mm"月"dd"日"'
+_EF_LABEL_NAMES = ('汇总', '合计', '小计', '总计', '今日日期')
+_EF_PREFILL_ROWS = 5
+_EF_INTERVAL = 2.0
+_EF_RETRY_INTERVAL = 15.0
+_EF_INDEX_COLUMNS = {
+    '序列号': 1, '序列号键': 2, '名称': 3, '电池': 4, '内存': 5, '颜色': 6,
+    '成本': 7, '售价': 8, '备注': 9, '入库时间': 10, '状态': 11,
+    '商品描述': 12, '描述键': 13,
+}
+_EF_IDX_NAME_LETTERS = {
+    'IDX_序列号': 'A', 'IDX_序列号键': 'B', 'IDX_名称': 'C', 'IDX_电池': 'D',
+    'IDX_内存': 'E', 'IDX_颜色': 'F', 'IDX_成本': 'G', 'IDX_售价': 'H',
+    'IDX_备注': 'I', 'IDX_入库时间': 'J', 'IDX_状态': 'K', 'IDX_商品描述': 'L',
+    'IDX_描述键': 'M', 'IDX_别名1': 'N', 'IDX_别名2': 'O', 'IDX_别名3': 'P',
+}
+_EF_CAPACITY_RE = re.compile(
+    r'\d+\s*\+\s*\d+(?:\.\d+)?\s*(?:GB|G|TB|T)?'
+    r'|\d+(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])'
+    r'|(?:32|64|128|256|512|1024|2048)(?!\d)',
+    re.IGNORECASE,
+)
+_EF_BATTERY_RE = re.compile(r'(?:电池\s*(?:容量|健康|效率)?|健康)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%?')
+_EF_CPU_RE = re.compile(r'(?<![A-Za-z])i[3579](?![A-Za-z0-9])')
+_EF_COLOR_KEYWORDS = (
+    '深空灰', '星光色', '远峰蓝', '午夜色', '石墨色', '玫瑰金', '香槟金', '暗紫色',
+    '苍岭绿', '沙漠色', '天蓝色', '云杉绿', '曜石黑', '昆仑霞光', '钛金属',
+    '白色', '黑色', '蓝色', '绿色', '红色', '粉色', '紫色', '金色', '银色',
+    '灰色', '橙色', '黄色', '青色', '钛色', '原色',
+)
+_EF_SPEC_KEYWORDS = (
+    '电池', '成色', '外观', '边框', '屏幕', '屏新', '后盖', '换过', '原装', '无拆',
+    '拆修', '保修', '激活', '充电', '循环', '全套', '国行', '港版', '美版', '日版',
+    '外版', '有锁', '无锁', '靓机', '准新', '大花机', '手机壳', '保护壳', '手柄',
+    '盒子', '手感', '系统', '处理器', '显卡', '内存', '硬盘', '固态', '核显',
+    '英特尔', '锐龙', '酷睿', 'core', 'rtx', 'gtx', '英寸屏', '全新',
+)
+_EF_TRIM_CHARS = ' ,，、-/·:：;；\u3000'
+_EF_STOP = threading.Event()
+_EF_TRIGGER = threading.Event()
+_EF_WATCHER = {'thread': None}
+_EF_RETRY = {'pending': 0, 'at': 0.0}
+
+
+def _ef_log(message: str) -> None:
+    print(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] [ExcelFill] {message}', flush=True)
+
+
+def _ef_is_skipped(title: str) -> bool:
+    name = str(title or '').strip()
+    return any(name == skip or name.startswith(skip) for skip in _EF_SKIP_SHEETS)
+
+
+def _ef_resolve_excel_path(explicit=None) -> Path:
+    if explicit:
+        path = Path(str(explicit)).expanduser()
+        if path.exists():
+            return path
+        raise RuntimeError(f'找不到表格文件：{path}')
+    candidates = []
+    config_file = Path(PROJECT_DIR) / 'config' / 'config.json'
+    if config_file.exists():
+        try:
+            candidates = json.loads(config_file.read_text('utf-8')).get('excel_files') or []
+        except Exception as exc:
+            _ef_log(f'读取 config.json 失败：{exc}')
+    for raw in candidates:
+        path = Path(str(raw)).expanduser()
+        if path.exists():
+            return path
+    raise RuntimeError('config.json 的 excel_files 中没有可用的表格文件')
+
+
+def _ef_resolve_json_path(explicit=None, now=None) -> Path:
+    json_dir = Path(PROJECT_DIR) / 'file'
+    if explicit:
+        path = Path(str(explicit)).expanduser()
+        if path.exists():
+            return path
+        raise RuntimeError(f'找不到 JSON 文件：{path}')
+    now = now or datetime.now()
+    exact = json_dir / f'{now:%Y%m%d}微购相册(小旭数码).json'
+    if exact.exists():
+        return exact
+    others = [p for p in json_dir.glob('*微购相册*.json') if '_cache' not in p.name]
+    if not others:
+        raise RuntimeError(f'{json_dir} 下没有任何微购相册 JSON')
+    return max(others, key=lambda p: p.name)
+
+
+def _ef_serial_key(value) -> str:
+    text = re.sub(r'\s+', '', str(value or ''))
+    if not text:
+        return ''
+    stripped = re.sub(r'^0+', '', text)
+    if not stripped:
+        return text.upper()
+    if stripped.isdigit():
+        return str(int(stripped))
+    return stripped.upper()
+
+
+def _ef_parse_money(value):
+    if value is None or value == '':
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = re.sub(r'[¥￥,\s]', '', str(value))
+    match = re.search(r'-?\d+(?:\.\d+)?', text)
+    return float(match.group()) if match else None
+
+
+def _ef_memory_label(raw: str) -> str:
+    text = re.sub(r'\s+', '', raw).upper()
+    labels = []
+    for part in text.split('+'):
+        match = re.match(r'(\d+(?:\.\d+)?)(GB|G|TB|T)?', part)
+        if not match:
+            continue
+        number = float(match.group(1))
+        if (match.group(2) or '') in ('TB', 'T'):
+            number *= 1024
+        labels.append(str(int(number)) if number == int(number) else str(number))
+    return '+'.join(labels)
+
+
+def _ef_pretty_model(model: str) -> str:
+    text = re.sub(r'(\d{1,2})\s*promax', r'\1 Pro Max', model, flags=re.IGNORECASE)
+    text = re.sub(r'(\d{1,2})\s*pro(?![a-z])', r'\1 Pro', text, flags=re.IGNORECASE)
+    text = re.sub(r'\bxs\s*max\b', 'XS Max', text, flags=re.IGNORECASE)
+    text = re.sub(r'\bxr\b', 'XR', text, flags=re.IGNORECASE)
+    if re.match(r'^(?:1[0-9]|xs\s*max|xs|xr|se\d?)\b', text, re.IGNORECASE) and 'iphone' not in text.lower():
+        text = 'iPhone ' + text
+    return text.strip(_EF_TRIM_CHARS)
+
+
+def _ef_parse_description(description: str) -> dict:
+    text = re.sub(r'\s{2,}', ' ', str(description or '')).strip()
+    result = {'名称': '', '电池': None, '内存': '', '颜色': ''}
+    if not text:
+        return result
+    lowered = text.lower()
+    cut = len(text)
+    capacity = _EF_CAPACITY_RE.search(text)
+    if capacity:
+        cut = min(cut, capacity.start())
+        result['内存'] = _ef_memory_label(capacity.group(0))
+    battery = _EF_BATTERY_RE.search(text)
+    if battery:
+        cut = min(cut, battery.start())
+        value = float(battery.group(1))
+        result['电池'] = value / 100 if value > 1 else value
+    cpu = _EF_CPU_RE.search(text)
+    if cpu:
+        cut = min(cut, cpu.start())
+    for word in _EF_COLOR_KEYWORDS:
+        pos = text.find(word)
+        if pos >= 0:
+            cut = min(cut, pos)
+            if not result['颜色'] or pos <= text.find(result['颜色']):
+                result['颜色'] = word
+    for word in _EF_SPEC_KEYWORDS:
+        pos = lowered.find(word)
+        if pos >= 0:
+            cut = min(cut, pos)
+    model = text[:cut].strip(_EF_TRIM_CHARS)
+    model = re.sub(r'\s+', ' ', model).strip(_EF_TRIM_CHARS)
+    result['名称'] = _ef_pretty_model(model or text[:12])
+    return result
+
+
+def _ef_describe_key(description: str) -> str:
+    text = re.sub(r'[\s\u00a0\u3000]', '', str(description or ''))
+    return text.replace('G', '').replace('g', '')
+
+
+def _ef_load_index(wb) -> dict:
+    if _EF_INDEX_SHEET not in wb.sheetnames:
+        return {}
+    ws = wb[_EF_INDEX_SHEET]
+    rows = {}
+    for row in range(2, ws.max_row + 1):
+        key = _ef_serial_key(ws.cell(row=row, column=_EF_INDEX_COLUMNS['序列号键']).value)
+        if not key:
+            continue
+        rows[key] = {
+            name: ws.cell(row=row, column=column).value
+            for name, column in _EF_INDEX_COLUMNS.items()
+        }
+    return rows
+
+
+def _ef_load_json_items(path: Path) -> list:
+    data = json.loads(path.read_text('utf-8'))
+    items = data.get('商品列表') if isinstance(data, dict) else data
+    return [item for item in (items or []) if isinstance(item, dict)]
+
+
+def _ef_build_records(index_rows: dict, json_items: list) -> dict:
+    records = {}
+    for key, row in index_rows.items():
+        records[key] = {
+            '名称': row.get('名称'),
+            '电池': row.get('电池'),
+            '内存': row.get('内存'),
+            '颜色': row.get('颜色'),
+            '序列号': row.get('序列号'),
+            '成本': _ef_parse_money(row.get('成本')),
+            '售价': _ef_parse_money(row.get('售价')),
+            '备注': row.get('备注'),
+            '商品描述': row.get('商品描述'),
+            '状态': row.get('状态') or '在库',
+        }
+    for item in json_items:
+        key = _ef_serial_key(item.get('货号'))
+        if not key:
+            continue
+        base = records.get(key, {})
+        description = str(item.get('商品描述') or base.get('商品描述') or '')
+        parsed = _ef_parse_description(description)
+        cost = _ef_parse_money(item.get('拿货价'))
+        price = _ef_parse_money(item.get('售价'))
+        records[key] = {
+            '名称': base.get('名称') or parsed['名称'],
+            '电池': parsed['电池'] if parsed['电池'] not in (None, '') else base.get('电池'),
+            '内存': parsed['内存'] or base.get('内存'),
+            '颜色': parsed['颜色'] or base.get('颜色'),
+            '序列号': item.get('货号') or base.get('序列号'),
+            '成本': cost if cost is not None else base.get('成本'),
+            '售价': price if price is not None else base.get('售价'),
+            '备注': item.get('备注') or base.get('备注'),
+            '商品描述': description,
+            '状态': base.get('状态') or '在库',
+        }
+    return records
+
+
+def _ef_inherit_style(ws, row: int, source_row: int) -> None:
+    from copy import copy
+    if source_row < 1:
+        return
+    for column in range(1, ws.max_column + 1):
+        ws.cell(row=row, column=column)._style = copy(
+            ws.cell(row=source_row, column=column)._style
+        )
+
+
+def _ef_extend_index_names(wb, last_row: int) -> None:
+    from openpyxl.workbook.defined_name import DefinedName
+    end = max(1035, last_row)
+    for name, letter in _EF_IDX_NAME_LETTERS.items():
+        if name not in wb.defined_names:
+            continue
+        old = wb.defined_names[name]
+        match = re.search(r'\$?[A-Z]{1,2}\$(\d+)$', str(old.value))
+        if match and int(match.group(1)) >= end:
+            continue
+        del wb.defined_names[name]
+        wb.defined_names.add(
+            DefinedName(name, attr_text=f'{_EF_INDEX_SHEET}!${letter}$2:${letter}${end}')
+        )
+
+
+def _ef_clear_stale_index_rows(ws, json_keys: set, dry_run: bool) -> int:
+    """重建索引：只清空 JSON 里已不存在的非空行，别名/高频词等附加列随行保留"""
+    removed = 0
+    for row in range(2, ws.max_row + 1):
+        key = _ef_serial_key(ws.cell(row=row, column=_EF_INDEX_COLUMNS['序列号键']).value)
+        if not key:
+            key = _ef_serial_key(ws.cell(row=row, column=_EF_INDEX_COLUMNS['序列号']).value)
+        if key and key in json_keys:
+            continue
+        if not any(ws.cell(row=row, column=c).value not in (None, '')
+                   for c in range(1, ws.max_column + 1)):
+            continue
+        if not dry_run:
+            for column in range(1, ws.max_column + 1):
+                ws.cell(row=row, column=column).value = None
+        removed += 1
+    return removed
+
+
+def _ef_update_index_row(ws, row: int, item: dict, dry_run: bool) -> None:
+    """已存在的商品行：只补空值，成本/售价/电池/内存/颜色有变化才覆盖"""
+    description = str(item.get('商品描述') or '')
+    parsed = _ef_parse_description(description)
+    for name, value in (
+        ('名称', parsed['名称']),
+        ('电池', parsed['电池']),
+        ('内存', parsed['内存']),
+        ('颜色', parsed['颜色']),
+        ('成本', _ef_parse_money(item.get('拿货价'))),
+        ('售价', _ef_parse_money(item.get('售价'))),
+        ('备注', item.get('备注')),
+        ('入库时间', item.get('入库时间戳')),
+        ('商品描述', description),
+        ('描述键', _ef_describe_key(description) if description else None),
+    ):
+        if value in (None, ''):
+            continue
+        cell = ws.cell(row=row, column=_EF_INDEX_COLUMNS[name])
+        if cell.value in (None, '') or (
+            name in ('成本', '售价', '电池', '内存', '颜色') and cell.value != value
+        ):
+            if not dry_run:
+                cell.value = value
+    if ws.cell(row=row, column=_EF_INDEX_COLUMNS['状态']).value in (None, ''):
+        if not dry_run:
+            ws.cell(row=row, column=_EF_INDEX_COLUMNS['状态']).value = '在库'
+
+
+def _ef_sync_index(wb, json_items: list, dry_run: bool, rebuild: bool = False) -> tuple:
+    if _EF_INDEX_SHEET not in wb.sheetnames:
+        _ef_log('没有「商品索引」子表，跳过索引同步')
+        return wb, 0
+    ws = wb[_EF_INDEX_SHEET]
+    header = [str(ws.cell(row=1, column=c).value or '').strip() for c in range(1, ws.max_column + 1)]
+    if '序列号键' not in header:
+        _ef_log('「商品索引」表头不认识，跳过索引同步')
+        return wb, 0
+
+    json_keys = set()
+    for item in json_items:
+        key = _ef_serial_key(str(item.get('货号') or ''))
+        if key:
+            json_keys.add(key)
+
+    removed = _ef_clear_stale_index_rows(ws, json_keys, dry_run) if rebuild else 0
+
+    existing = {}
+    for row in range(2, ws.max_row + 1):
+        key = _ef_serial_key(ws.cell(row=row, column=_EF_INDEX_COLUMNS['序列号键']).value)
+        if key:
+            existing[key] = row
+
+    def _next_blank_row() -> int:
+        for candidate in range(2, ws.max_row + 1):
+            if all(ws.cell(row=candidate, column=c).value in (None, '')
+                   for c in range(1, ws.max_column + 1)):
+                return candidate
+        return ws.max_row + 1
+
+    added = 0
+    next_row = _next_blank_row() if rebuild else ws.max_row + 1
+    for item in json_items:
+        serial = str(item.get('货号') or '').strip()
+        key = _ef_serial_key(serial)
+        if not key:
+            continue
+        if key in existing:
+            _ef_update_index_row(ws, existing[key], item, dry_run)
+            continue
+
+        description = str(item.get('商品描述') or '')
+        parsed = _ef_parse_description(description)
+        values = {
+            '序列号': serial,
+            '序列号键': key,
+            '名称': parsed['名称'],
+            '电池': parsed['电池'],
+            '内存': parsed['内存'],
+            '颜色': parsed['颜色'],
+            '成本': _ef_parse_money(item.get('拿货价')),
+            '售价': _ef_parse_money(item.get('售价')),
+            '备注': item.get('备注'),
+            '入库时间': item.get('入库时间戳'),
+            '状态': '在库',
+            '商品描述': description,
+            '描述键': _ef_describe_key(description),
+        }
+        if not dry_run:
+            for name, value in values.items():
+                column = _EF_INDEX_COLUMNS.get(name)
+                if column:
+                    ws.cell(row=next_row, column=column).value = value
+            _ef_inherit_style(ws, next_row, next_row - 1 if not rebuild else 2)
+        existing[key] = next_row
+        next_row = _next_blank_row() if rebuild else next_row + 1
+        added += 1
+
+    if (added or removed) and not dry_run:
+        _ef_extend_index_names(wb, ws.max_row)
+    return wb, added, removed
+
+
+def _ef_detect_blocks(ws) -> list:
+    from openpyxl.worksheet.cell_range import CellRange
+    blocks = []
+    for table_name in list(ws.tables):
+        table = ws.tables[table_name]
+        try:
+            area = CellRange(table.ref)
+        except Exception:
+            continue
+        colmap = {}
+        for column in range(area.min_col, area.max_col + 1):
+            value = ws.cell(row=area.min_row, column=column).value
+            if isinstance(value, str) and value.strip() in _EF_HEADERS:
+                colmap[value.strip()] = column
+        if '序列号' in colmap and '名称' in colmap:
+            blocks.append({
+                'table': table_name,
+                'table_last_row': area.max_row,
+                'header_row': area.min_row,
+                'first_row': area.min_row + 1,
+                'last_row': area.max_row,
+                'colmap': colmap,
+            })
+    if not blocks:
+        for header_row in range(1, min(ws.max_row, 10) + 1):
+            colmap = {}
+            for column in range(1, ws.max_column + 1):
+                value = ws.cell(row=header_row, column=column).value
+                if isinstance(value, str) and value.strip() in _EF_HEADERS:
+                    colmap[value.strip()] = column
+            if '序列号' in colmap and '名称' in colmap and len(colmap) >= 6:
+                blocks.append({
+                    'table': None,
+                    'table_last_row': None,
+                    'header_row': header_row,
+                    'first_row': header_row + 1,
+                    'last_row': ws.max_row,
+                    'colmap': colmap,
+                })
+                break
+    blocks.sort(key=lambda b: b['header_row'])
+    for index, block in enumerate(blocks):
+        next_header = blocks[index + 1]['header_row'] if index + 1 < len(blocks) else None
+        if next_header:
+            block['last_row'] = max(block['last_row'], next_header - 1)
+        else:
+            block['last_row'] = max(block['last_row'], ws.max_row)
+    return blocks
+
+
+def _ef_is_blank(value) -> bool:
+    return value is None or (isinstance(value, str) and value.strip() == '')
+
+
+def _ef_is_placeholder(value) -> bool:
+    """模板行占位值：金额/电池列预置的 0 视为未填，允许被真实数据覆盖"""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
+
+
+def _ef_is_formula(value) -> bool:
+    return isinstance(value, str) and value.startswith('=')
+
+
+def _ef_profit_formula(header: str, row: int, colmap: dict, table) -> str:
+    from openpyxl.utils import get_column_letter
+    if table:
+        price = f'{table}[[#This Row],[售价]]'
+        cost = f'{table}[[#This Row],[成本]]'
+        fee = f'{table}[[#This Row],[手续费]]'
+    else:
+        price = f'${get_column_letter(colmap["售价"])}{row}'
+        cost = f'${get_column_letter(colmap["成本"])}{row}' if '成本' in colmap else '0'
+        fee = f'${get_column_letter(colmap["手续费"])}{row}'
+    if header == '手续费':
+        return f'=IFERROR({price}*1.6%,"")'
+    if header == '实际到手':
+        return f'=IFERROR({price}-{fee},"")'
+    return f'=IFERROR({price}-{cost}-{fee},"")'
+
+
+def _ef_looks_like_date_format(fmt) -> bool:
+    if not isinstance(fmt, str):
+        return False
+    stripped = re.sub(r'"[^"]*"', '', fmt).lower()
+    return bool(re.search(r'(yy|dd)', stripped)) or ('mm' in stripped and '#' not in stripped and '0.' not in stripped)
+
+
+def _ef_fix_number_format(cell, header: str) -> None:
+    """模板遗留的日期/常规格式会让金额、电池显示错乱，按字段类型校正"""
+    canonical = {
+        '电池': '0.00%',
+        '成本': '"¥"#,##0.00',
+        '售价': '"¥"#,##0.00',
+        '手续费': '"¥"#,##0.00',
+        '实际到手': '"¥"#,##0.00',
+        '预计利润': '"¥"#,##0.00',
+    }
+    target = canonical.get(header)
+    if not target:
+        return
+    fmt = cell.number_format or 'General'
+    if fmt == 'General' or _ef_looks_like_date_format(fmt):
+        cell.number_format = target
+
+
+def _ef_parse_date(value):
+    try:
+        return datetime.strptime(str(value), '%Y-%m-%d')
+    except Exception:
+        return None
+
+
+def _ef_is_today_formula(value) -> bool:
+    return isinstance(value, str) and value.startswith('=') and 'TODAY()' in value.upper()
+
+
+def _ef_time_formula(row: int, colmap: dict, table=None) -> str:
+    from openpyxl.utils import get_column_letter
+    if table:
+        serial_ref = f'{table}[[#This Row],[序列号]]'
+    else:
+        serial_ref = f'${get_column_letter(colmap["序列号"])}{row}'
+    return f'=IF({serial_ref}="","",TODAY())'
+
+
+def _ef_short_name(value) -> str:
+    """名称统一成紧凑写法：去掉所有空白，与表格里既有的 iPhone13ProMax 风格一致"""
+    return ''.join(str(value or '').split())
+
+
+def _ef_name_formula(row: int, colmap: dict, table, label=None) -> str:
+    """名称列查表公式：序列号命中即显示名称，Excel 开着输入序列号也能实时算。
+    label 用于「汇总」这类标签行：序列号为空时保留标签，输入序列号后立即变成商品名"""
+    from openpyxl.utils import get_column_letter
+    if table:
+        serial_ref = f'{table}[[#This Row],[序列号]]'
+    else:
+        serial_ref = f'${get_column_letter(colmap["序列号"])}{row}'
+    empty_text = f'"{label}"' if label else '""'
+    return (
+        f'=IF({serial_ref}="",{empty_text},'
+        f'IFERROR(IFERROR('
+        f'SUBSTITUTE(INDEX(IDX_名称,MATCH({serial_ref}&"",IDX_序列号,0))," ",""),'
+        f'SUBSTITUTE(INDEX(IDX_名称,MATCH({serial_ref}&"",IDX_序列号键,0))," ","")),""))'
+    )
+
+
+def _ef_formula_templates(ws, block: dict) -> dict:
+    """收集每个列可复用的行内公式：结构化引用随行变化，复制即可让 Excel 自动算"""
+    templates = {}
+    stop = block.get('table_last_row') or block['last_row']
+    stop = min(stop, block['last_row'])
+    for header, column in block['colmap'].items():
+        for row in range(block['first_row'], stop + 1):
+            value = ws.cell(row=row, column=column).value
+            if _ef_is_formula(value) and '[[#This Row]]' in value:
+                templates[header] = value
+                break
+    return templates
+
+
+def _ef_is_own_formula(value) -> bool:
+    """是否是工具自己写的查表/时间公式（这类格子视同空白，允许升级与清理）"""
+    if not isinstance(value, str) or not value.startswith('='):
+        return False
+    return 'IDX_名称' in value or 'TODAY()' in value
+
+
+def _ef_label_from_formula(value):
+    """从已有的标签公式里取回标签文本（汇总/总计…），升级公式时保留原样"""
+    if not isinstance(value, str):
+        return None
+    for name in _EF_LABEL_NAMES:
+        if f'"{name}"' in value:
+            return name
+    return None
+
+
+def _ef_row_is_free(ws, row: int, colmap: dict) -> bool:
+    """整行都没填过（表外新增行），才允许预置查表公式；名称列的汇总标签、工具公式不算占用"""
+    from openpyxl.cell.cell import MergedCell
+    name_column = colmap.get('名称')
+    for column in colmap.values():
+        cell = ws.cell(row=row, column=column)
+        if isinstance(cell, MergedCell):
+            continue
+        value = cell.value
+        if _ef_is_blank(value) or _ef_is_own_formula(value):
+            continue
+        if column == name_column and isinstance(value, str) \
+                and value.strip() in _EF_LABEL_NAMES:
+            continue
+        return False
+    return True
+
+
+def _ef_row_looks_like_header(ws, row: int, colmap: dict) -> bool:
+    """表外往下预置时，遇到新的表头行就停手"""
+    for column in colmap.values():
+        value = ws.cell(row=row, column=column).value
+        if isinstance(value, str) and value.strip() in _EF_HEADERS:
+            return True
+    return False
+
+
+def _ef_prefill_blank_row(ws, row: int, colmap: dict, table_scope, dry_run: bool,
+                          prefill_stop: bool) -> tuple:
+    """序列号为空的行：预置名称查表公式与时间公式；返回 (填充数, 预置是否继续)"""
+    from openpyxl.cell.cell import MergedCell
+    name_column = colmap.get('名称')
+    name_cell = ws.cell(row=row, column=name_column) if name_column else None
+    if name_cell is None or isinstance(name_cell, MergedCell):
+        return 0, prefill_stop
+    current_name = name_cell.value
+    label = current_name.strip() if isinstance(current_name, str) \
+        and current_name.strip() in _EF_LABEL_NAMES else None
+    if label is None and _ef_is_own_formula(current_name):
+        label = _ef_label_from_formula(current_name)
+    if not table_scope and not _ef_is_own_formula(current_name):
+        if prefill_stop or _ef_row_looks_like_header(ws, row, colmap):
+            return 0, True
+        if not _ef_row_is_free(ws, row, colmap):
+            return 0, prefill_stop
+    if label:
+        canonical = _ef_name_formula(row, colmap, table_scope, label)
+    elif _ef_is_blank(current_name) or (_ef_is_formula(current_name) and 'IDX_名称' in current_name):
+        canonical = _ef_name_formula(row, colmap, table_scope)
+    else:
+        return 0, prefill_stop
+    filled = 0
+    if current_name != canonical:
+        if not dry_run:
+            name_cell.value = canonical
+        filled += 1
+    time_column = colmap.get('时间')
+    if time_column:
+        cell = ws.cell(row=row, column=time_column)
+        if not isinstance(cell, MergedCell) and _ef_is_blank(cell.value):
+            if not dry_run:
+                cell.value = _ef_time_formula(row, colmap, table_scope)
+                cell.number_format = _EF_TIME_FORMAT
+            filled += 1
+    return filled, prefill_stop
+
+
+def _ef_data_row_context(ws, row: int, colmap: dict, key: str,
+                         prev_rows: dict, cached_dates: dict, today) -> dict:
+    """解析该行的录入日期与状态：是否新行、序列号是否变更、是否还有待写入标记"""
+    name_column = colmap.get('名称')
+    name_blank = _ef_is_blank(ws.cell(row=row, column=name_column).value) if name_column else False
+    prev_entry = prev_rows.get(str(row))
+    if isinstance(prev_entry, dict):
+        prev_key = prev_entry.get('k')
+        prev_date = prev_entry.get('d')
+    else:
+        prev_key = prev_entry
+        prev_date = None
+    is_new_row = name_blank or (prev_key is not None and prev_key != key)
+    serial_changed = prev_key is not None and prev_key != key
+    time_column = colmap.get('时间')
+    current_date = None
+    if time_column:
+        existing = ws.cell(row=row, column=time_column).value
+        if isinstance(existing, datetime):
+            current_date = datetime(existing.year, existing.month, existing.day)
+    cached = (cached_dates or {}).get((ws.title, row))
+    cached = datetime(cached.year, cached.month, cached.day) \
+        if isinstance(cached, datetime) else None
+    if serial_changed:
+        recorded = None
+    elif prev_key == key and prev_date:
+        recorded = _ef_parse_date(prev_date) or current_date
+    else:
+        recorded = current_date
+    entry_date = recorded or today
+    pending_write = bool(isinstance(prev_entry, dict) and prev_entry.get('w') == 0)
+    return {
+        'is_new': is_new_row,
+        'changed': serial_changed,
+        'entry_date': entry_date,
+        'recorded': recorded,
+        'cached': cached,
+        'pending_write': pending_write,
+        'state': {'k': key, 'd': f'{entry_date:%Y-%m-%d}', 'w': 0 if pending_write else 1},
+    }
+
+
+def _ef_data_row_cells(ws, row: int, colmap: dict, table_scope, record: dict, ctx: dict,
+                       templates: dict, block: dict, dry_run: bool) -> tuple:
+    """逐列填充：只填空格，已有值/公式一律跳过；返回 (填充数, 名称是否仍为空)"""
+    from openpyxl.cell.cell import MergedCell
+    name_column = colmap.get('名称')
+    state_entry = ctx['state']
+    filled = 0
+    for header in _EF_HEADERS:
+        column = colmap.get(header)
+        if not column:
+            continue
+        cell = ws.cell(row=row, column=column)
+        if isinstance(cell, MergedCell):
+            continue
+        if header == '序列号':
+            continue
+        current = cell.value
+        if _ef_is_formula(current):
+            if header == '名称' and 'IDX_名称' in current:
+                canonical = _ef_name_formula(row, colmap, table_scope)
+                if current != canonical:
+                    if not dry_run:
+                        cell.value = canonical
+                    filled += 1
+                continue
+            if header == '时间' and _ef_is_today_formula(current):
+                value = ctx['recorded'] or ctx['cached'] or ctx['entry_date']
+                if not dry_run:
+                    cell.value = value
+                    cell.number_format = _EF_TIME_FORMAT
+                state_entry['w'] = 1
+                filled += 1
+            continue
+        if header == '时间':
+            if not (ctx['is_new'] or ctx['changed'] or ctx['pending_write']) \
+                    and not _ef_is_blank(current):
+                continue
+            value = ctx['entry_date']
+            state_entry['w'] = 1
+        elif header == '名称':
+            if not _ef_is_blank(current) and not ctx['is_new']:
+                if _ef_short_name(current).lower() != _ef_short_name(record.get('名称')).lower():
+                    continue
+            value = _ef_name_formula(row, colmap, table_scope)
+        else:
+            if not _ef_is_blank(current):
+                if not (header in ('成本', '售价', '电池') and _ef_is_placeholder(current)):
+                    continue
+            if header in templates and row <= (block.get('table_last_row') or 0):
+                value = templates[header]
+            elif header in _EF_FORMULA_HEADERS:
+                if '售价' not in colmap or (header != '手续费' and '手续费' not in colmap):
+                    continue
+                value = _ef_profit_formula(header, row, colmap, table_scope)
+            else:
+                value = record.get(header)
+        if value in (None, ''):
+            continue
+        if not dry_run:
+            cell.value = value
+            if header == '时间':
+                cell.number_format = _EF_TIME_FORMAT
+            else:
+                _ef_fix_number_format(cell, header)
+        filled += 1
+    final_name = ws.cell(row=row, column=name_column) if name_column else None
+    name_still_blank = bool(final_name is not None and not isinstance(final_name, MergedCell)
+                            and _ef_is_blank(final_name.value))
+    return filled, name_still_blank
+
+
+def _ef_fill_sheet(ws, block: dict, records: dict, dry_run: bool, today,
+                   prev_state: dict, new_state: dict, cached_dates: dict = None) -> tuple:
+    from openpyxl.cell.cell import MergedCell
+    colmap = block['colmap']
+    table = block['table']
+    templates = _ef_formula_templates(ws, block)
+    prev_rows = prev_state.get(ws.title) or {}
+    sheet_state = new_state.setdefault(ws.title, {})
+    filled = 0
+    matched = 0
+    pending = 0
+    unmatched = []
+    table_stop = block.get('table_last_row') or block['last_row']
+    prefill_limit = table_stop + _EF_PREFILL_ROWS
+    end_row = max(block['last_row'], prefill_limit)
+    prefill_stop = False
+    for row in range(block['first_row'], end_row + 1):
+        serial = ws.cell(row=row, column=colmap['序列号']).value
+        table_scope = table if (table and row <= table_stop) else None
+        name_column = colmap.get('名称')
+        if _ef_is_blank(serial):
+            sheet_state[str(row)] = ''
+            if row > prefill_limit:
+                continue
+            name_cell = ws.cell(row=row, column=name_column) if name_column else None
+            if name_cell is None or isinstance(name_cell, MergedCell):
+                continue
+            added, prefill_stop = _ef_prefill_blank_row(
+                ws, row, colmap, table_scope, dry_run, prefill_stop
+            )
+            filled += added
+            continue
+        key = _ef_serial_key(serial)
+        record = records.get(key)
+        if not record:
+            unmatched.append(str(serial))
+            continue
+        matched += 1
+        ctx = _ef_data_row_context(ws, row, colmap, key, prev_rows, cached_dates, today)
+        added, name_still_blank = _ef_data_row_cells(
+            ws, row, colmap, table_scope, record, ctx, templates, block, dry_run
+        )
+        filled += added
+        if name_still_blank:
+            pending += 1
+        sheet_state[str(row)] = ctx['state']
+    return filled, matched, unmatched, pending
+
+
+def _ef_prune_orphan_formulas(ws, blocks: list, dry_run: bool) -> int:
+    """清理表格下方远处遗留的孤儿查表公式，避免预置公式无限往下蔓延"""
+    from openpyxl.cell.cell import MergedCell
+    protected = set()
+    for block in blocks:
+        stop = block.get('table_last_row') or block['last_row']
+        for row in range(block['header_row'], stop + _EF_PREFILL_ROWS + 1):
+            protected.add(row)
+    colmap = {}
+    for block in blocks:
+        colmap.update(block['colmap'])
+    name_column = colmap.get('名称')
+    time_column = colmap.get('时间')
+    removed = 0
+    for row in range(1, ws.max_row + 1):
+        if row in protected:
+            continue
+        targets = []
+        for header, column in colmap.items():
+            cell = ws.cell(row=row, column=column)
+            if isinstance(cell, MergedCell):
+                continue
+            value = cell.value
+            if _ef_is_blank(value):
+                continue
+            if column in (name_column, time_column) and _ef_is_own_formula(value):
+                targets.append(cell)
+                continue
+            targets = []
+            break
+        if not targets:
+            continue
+        for cell in targets:
+            if not dry_run:
+                cell.value = None
+            removed += 1
+    return removed
+
+
+_EF_STATE_FILE = Path(PROJECT_DIR) / 'file' / 'excel_fill_state.json'
+
+
+_EF_PROBE_TIMEOUT = float(os.environ.get('EXCEL_FILL_PROBE_TIMEOUT', '8'))
+
+
+def _ef_load_state() -> dict:
+    try:
+        if _EF_STATE_FILE.exists():
+            data = json.loads(_EF_STATE_FILE.read_text('utf-8'))
+            return data if isinstance(data, dict) else {}
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('excel_fill 状态文件读取失败，按空状态继续', exc)
+    return {}
+
+
+def _ef_save_state(state: dict) -> None:
+    try:
+        _EF_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _EF_STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1), 'utf-8')
+    except Exception as exc:
+        _ef_log(f'状态文件写入失败：{type(exc).__name__}: {exc}')
+
+
+def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, today,
+                      rebuild: bool = False) -> dict:
+    wb = openpyxl.load_workbook(path)
+    index_rows = _ef_load_index(wb)
+    added = 0
+    removed = 0
+    if sync:
+        wb, added, removed = _ef_sync_index(wb, json_items, dry_run, rebuild)
+        index_rows = _ef_load_index(wb)
+    records = _ef_build_records(index_rows, json_items)
+    cached_dates = _ef_load_cached_dates(path)
+
+    prev_state = _ef_load_state().get(path.stem) or {}
+    new_state = {}
+    stats = {'index_added': added, 'index_removed': removed, 'filled': 0,
+             'matched': 0, 'pending': 0, 'unmatched': [], 'sheets': []}
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET or _ef_is_skipped(ws.title):
+            continue
+        blocks = _ef_detect_blocks(ws)
+        if not blocks:
+            continue
+        for block in blocks:
+            filled, matched, unmatched, pending = _ef_fill_sheet(
+                ws, block, records, dry_run, today, prev_state, new_state, cached_dates
+            )
+            stats['filled'] += filled
+            stats['matched'] += matched
+            stats['pending'] += pending
+            stats['unmatched'].extend(unmatched)
+            if filled or matched:
+                stats['sheets'].append((ws.title, block['header_row'], filled, matched))
+        pruned = _ef_prune_orphan_formulas(ws, blocks, dry_run)
+        stats['filled'] += pruned
+
+    if not dry_run and stats['filled']:
+        _ef_save_workbook(path, wb)
+    if not dry_run:
+        state = _ef_load_state()
+        state[path.stem] = new_state
+        _ef_save_state(state)
+    return stats
+
+
+def _ef_load_cached_dates(path: Path) -> dict:
+    """读取 Excel 最后一次保存时算出的时间列缓存值，用于还原录入当天日期"""
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True)
+    except Exception:
+        return {}
+    out = {}
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET or _ef_is_skipped(ws.title):
+            continue
+        for block in _ef_detect_blocks(ws):
+            column = block['colmap'].get('时间')
+            if not column:
+                continue
+            for row in range(block['first_row'], block['last_row'] + 1):
+                value = ws.cell(row=row, column=column).value
+                if isinstance(value, datetime):
+                    out[(ws.title, row)] = value
+    return out
+
+
+def _ef_capture_dates(path: Path) -> int:
+    """Excel 占用时无法写入，先读取表格并记录每行序列号首次出现当天的日期"""
+    try:
+        wb = openpyxl.load_workbook(path)
+    except Exception:
+        return 0
+    state = _ef_load_state()
+    sheet_state = state.setdefault(path.stem, {})
+    today_str = f'{datetime.now():%Y-%m-%d}'
+    captured = 0
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET or _ef_is_skipped(ws.title):
+            continue
+        blocks = _ef_detect_blocks(ws)
+        if not blocks:
+            continue
+        rows_state = sheet_state.setdefault(ws.title, {})
+        for block in blocks:
+            serial_column = block['colmap']['序列号']
+            for row in range(block['first_row'], block['last_row'] + 1):
+                serial = ws.cell(row=row, column=serial_column).value
+                if _ef_is_blank(serial):
+                    rows_state[str(row)] = ''
+                    continue
+                key = _ef_serial_key(serial)
+                prev = rows_state.get(str(row))
+                prev_key = prev.get('k') if isinstance(prev, dict) else prev
+                if prev_key == key:
+                    continue
+                time_column = block['colmap'].get('时间')
+                current = ws.cell(row=row, column=time_column).value if time_column else None
+                if isinstance(current, datetime):
+                    rows_state[str(row)] = {'k': key, 'd': f'{current:%Y-%m-%d}', 'w': 1}
+                    continue
+                rows_state[str(row)] = {'k': key, 'd': today_str, 'w': 0}
+                captured += 1
+    if captured:
+        _ef_save_state(state)
+    return captured
+
+
+def _ef_save_workbook(path: Path, wb) -> None:
+    backup_dir = Path(PROJECT_DIR) / 'file' / 'excel_backup'
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup = backup_dir / f'{path.stem}_{datetime.now():%Y%m%d_%H%M%S}{path.suffix}'
+    shutil.copy2(path, backup)
+    try:
+        wb.calculation.fullCalcOnLoad = True
+        wb.calculation.calcMode = 'auto'
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('工作簿计算模式设置失败，Excel 打开时仍会自行重算', exc)
+    temp = path.with_name(path.name + '.tmp')
+    wb.save(temp)
+    os.replace(temp, path)
+    _ef_log(f'已写入：{path.name}（备份：{backup.name}）')
+
+
+def _ef_lock_file(path: Path) -> Path:
+    return path.with_name('~$' + path.name)
+
+
+def _ef_office_process_running() -> bool:
+    try:
+        if os.name == 'nt':
+            out = subprocess.run(
+                ['tasklist', '/NH'], capture_output=True, text=True,
+                timeout=_EF_PROBE_TIMEOUT,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+            ).stdout.upper()
+            return any(n in out for n in ('EXCEL.EXE', 'ET.EXE', 'WPS.EXE', 'KET.EXE'))
+        out = subprocess.run(
+            ['pgrep', '-ifl', 'Microsoft Excel|WPS Office|wpsoffice|soffice|LibreOffice|Numbers'],
+            capture_output=True, text=True, timeout=_EF_PROBE_TIMEOUT
+        ).stdout.strip()
+        return bool(out)
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('探测 Excel/WPS 进程失败，按占用状态处理', exc)
+        return True
+
+
+def _ef_file_in_use(path: Path) -> bool:
+    lock = _ef_lock_file(path)
+    if not lock.exists():
+        return False
+    if _ef_office_process_running():
+        return True
+    try:
+        if os.name != 'nt':
+            out = subprocess.run(['lsof', '-t', str(path)], capture_output=True,
+                                 text=True, timeout=_EF_PROBE_TIMEOUT).stdout.strip()
+            if out:
+                return True
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('lsof 探测文件占用失败，交由锁文件兜底', exc)
+    try:
+        lock.unlink()
+        _ef_log(f'清理残留锁文件：{lock.name}（Excel/WPS 并未运行）')
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('残留锁文件清理失败，下一轮重试', exc)
+    return False
+
+
+def _ef_run_once(excel: Path, json_path: Path, sync: bool, dry_run: bool, force: bool,
+                 rebuild: bool = False) -> dict:
+    if not force and not dry_run and _ef_file_in_use(excel):
+        captured = _ef_capture_dates(excel)
+        if captured:
+            _ef_log(f'Excel 打开中，已记录 {captured} 行的录入日期，关闭后自动写入')
+        return {'status': 'locked'}
+    items = _ef_load_json_items(json_path)
+    today = datetime.now()
+    today = datetime(today.year, today.month, today.day)
+    stats = _ef_fill_workbook(excel, items, sync, dry_run, today, rebuild)
+    stats['status'] = 'ok'
+    prefix = '[预览] ' if dry_run else ''
+    _ef_log(f'{prefix}表格 {excel.name}｜JSON {json_path.name}｜商品 {len(items)} 条')
+    if sync:
+        _ef_log(f'{prefix}商品索引新增 {stats["index_added"]} 行，清理旧行 {stats["index_removed"]} 行')
+    for title, header_row, filled, matched in stats['sheets']:
+        _ef_log(f'{prefix}{title}（表头第 {header_row} 行）：命中 {matched} 行，填充 {filled} 个单元格')
+    if stats['unmatched']:
+        unique = sorted(set(stats['unmatched']))
+        _ef_log(f'未匹配序列号 {len(stats["unmatched"])} 个：{", ".join(unique[:15])}{" …" if len(unique) > 15 else ""}')
+    if not stats['filled'] and not stats['matched']:
+        _ef_log(f'{prefix}没有需要填充的行（在「序列号」列输入货号后自动填充）')
+    _EF_RETRY['pending'] = stats.get('pending', 0) if not dry_run else 0
+    _EF_RETRY['at'] = time.time()
+    if _EF_RETRY['pending']:
+        _ef_log(f'还有 {_EF_RETRY["pending"]} 行名称没出来，会持续重试直到补上')
+    return stats
+
+
+def _ef_watch_loop(excel=None, json_path=None, sync: bool = True, force: bool = False,
+                   dry_run: bool = False, once: bool = False) -> None:
+    last_excel = None
+    last_json = None
+    last_json_path = None
+    last_lock_log = 0.0
+    last_capture = 0.0
+    pending = False
+    while not _EF_STOP.is_set():
+        try:
+            target = Path(str(excel)).expanduser() if excel else _ef_resolve_excel_path()
+            source = Path(str(json_path)).expanduser() if json_path else _ef_resolve_json_path()
+            e_stamp = target.stat().st_mtime_ns if target.exists() else 0
+            j_stamp = source.stat().st_mtime_ns if source.exists() else 0
+            retry_due = (_EF_RETRY['pending'] > 0
+                         and time.time() - _EF_RETRY['at'] >= _EF_RETRY_INTERVAL)
+            changed = (
+                pending
+                or _EF_TRIGGER.is_set()
+                or last_excel is None
+                or e_stamp != last_excel
+                or j_stamp != last_json
+                or source != last_json_path
+                or retry_due
+            )
+            if not changed:
+                if once:
+                    return
+                time.sleep(_EF_INTERVAL)
+                continue
+            if not force and not dry_run and _ef_file_in_use(target):
+                now_ts = time.time()
+                if now_ts - last_capture >= 10:
+                    last_capture = now_ts
+                    captured = _ef_capture_dates(target)
+                    if captured:
+                        _ef_log(f'Excel 打开中，已记录 {captured} 行的录入日期，关闭后自动写入')
+                pending = True
+                now_ts = time.time()
+                if now_ts - last_lock_log >= 60:
+                    _ef_log(f'{target.name} 正被 Excel/WPS 打开，关闭后会自动填充')
+                    last_lock_log = now_ts
+                if once:
+                    return
+                time.sleep(_EF_INTERVAL)
+                continue
+            stats = _ef_run_once(target, source, sync, dry_run, force)
+            _EF_TRIGGER.clear()
+            if stats.get('status') == 'ok':
+                pending = False
+                last_excel = target.stat().st_mtime_ns if target.exists() else e_stamp
+                last_json = source.stat().st_mtime_ns if source.exists() else j_stamp
+                last_json_path = source
+            if once:
+                return
+        except Exception as exc:
+            _ef_log(f'填充失败：{type(exc).__name__}: {exc}')
+            if once:
+                return
+        time.sleep(_EF_INTERVAL)
+
+
+def _ef_start_watcher(once: bool = False, dry_run: bool = False, force: bool = False,
+                      excel=None, json_path=None) -> None:
+    thread = _EF_WATCHER.get('thread')
+    if thread and thread.is_alive():
+        _EF_TRIGGER.set()
+        return
+    _EF_STOP.clear()
+    _EF_TRIGGER.clear()
+    thread = threading.Thread(
+        target=_ef_watch_loop,
+        kwargs={'excel': excel, 'json_path': json_path, 'sync': True,
+                'force': force, 'dry_run': dry_run, 'once': once},
+        name='ExcelAutoFill',
+        daemon=True,
+    )
+    _EF_WATCHER['thread'] = thread
+    thread.start()
+    _ef_log('自动填充已启动（常驻监听，表格保存或爬虫更新后自动填充）' if not once else '自动填充已启动（单次运行）')
+
+
+def _ef_notify_scrape() -> None:
+    thread = _EF_WATCHER.get('thread')
+    if thread and thread.is_alive():
+        _EF_TRIGGER.set()
+        return
+    _ef_start_watcher(once=True)
+
+
+def _ef_stop_watcher() -> None:
+    _EF_STOP.set()
+    _EF_TRIGGER.set()
+
+
 # [SECURITY AUDIT] 已通过 v3.8.90.15 安全审计 - 所有CRITICAL/HIGH问题已修复
 if __name__ == '__main__':
     check_python_version((3, 0))  # Python 版本兼容性检查 (>=3.0)
@@ -11766,7 +12931,27 @@ if __name__ == '__main__':
     parser.add_argument('--select-pip-mirror', action='store_true', help='pip镜像智能测速并写入配置')
     parser.add_argument('--fix-bom', action='store_true', help='检测并移除项目中所有文件的UTF-8 BOM字符 (ZWNBSP U+FEFF)')
     parser.add_argument('--check-bom', action='store_true', help='仅扫描项目中的BOM文件，不进行修复')
+    parser.add_argument('--excel-fill', action='store_true', help='启动Excel序列号自动填充常驻监听（Web模式默认开启）')
+    parser.add_argument('--no-excel-fill', action='store_true', help='关闭Excel序列号自动填充')
+    parser.add_argument('--excel-fill-once', action='store_true', help='Excel自动填充只跑一次，不常驻')
+    parser.add_argument('--excel-fill-dry-run', action='store_true', help='Excel自动填充只预览不写文件')
+    parser.add_argument('--excel-fill-rebuild-index', action='store_true',
+                        help='重建商品索引：清空当前JSON里不存在的旧行，再按JSON重新写入')
     args = parser.parse_args()
+
+    if (args.excel_fill_once or args.excel_fill_dry_run or args.excel_fill_rebuild_index) and not args.web:
+        try:
+            _ef_excel = _ef_resolve_excel_path(args.excel)
+            _ef_json = _ef_resolve_json_path()
+            _ef_stats = _ef_run_once(_ef_excel, _ef_json, True, args.excel_fill_dry_run, False,
+                                     args.excel_fill_rebuild_index)
+            if _ef_stats.get('status') == 'locked':
+                print(f'[ExcelFill] {_ef_excel.name} 正被 Excel/WPS 打开，请关闭后重试；'
+                      f'常驻模式（run.sh）会在关闭后自动填充', flush=True)
+            sys.exit(0 if _ef_stats.get('status') == 'ok' else 2)
+        except Exception as _ef_exc:  # [HANDLED]
+            print(f'[ExcelFill] 运行失败: {type(_ef_exc).__name__}: {_ef_exc}', flush=True)
+            sys.exit(1)
 
     # ============================================================
     # 内置守护进程模式 (v5.0.9.81) - 替代外部watchdog_daemon.py
@@ -12197,6 +13382,7 @@ if __name__ == '__main__':
             
             global tunnel_auto_restart, cf_process
             tunnel_auto_restart = False
+            _ef_stop_watcher()
             
             if cf_process and cf_process.poll() is None:
                 try:
@@ -17390,6 +18576,13 @@ ingress:
 
         _tunnel_thread = threading.Thread(target=_start_tunnel_background, daemon=True)
         _tunnel_thread.start()
+
+        if not args.no_excel_fill:
+            _ef_start_watcher(
+                once=args.excel_fill_once,
+                dry_run=args.excel_fill_dry_run,
+                excel=args.excel,
+            )
 
         logger.debug("按 Ctrl+C 停止服务")
         logger.debug("=" * 50)

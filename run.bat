@@ -1590,10 +1590,10 @@ if not defined USE_WATCHDOG_DAEMON set "USE_WATCHDOG_DAEMON=1"
 
 if "!USE_WATCHDOG_DAEMON!"=="1" (
     call :log [*] 内置看门狗守护模式（main.py --watchdog）启动中...
-    start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --watchdog --web --port !WEB_PORT!" < nul
+    start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --watchdog --web --excel-fill --port !WEB_PORT!" < nul
 ) else (
     call :log [*] 使用标准模式启动Web服务...
-    start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --port !WEB_PORT!" < nul
+    start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --excel-fill --port !WEB_PORT!" < nul
 )
 
 call :log 等待 Web 服务启动完成...
@@ -1770,7 +1770,7 @@ ping -n !WEB_RESTART_COOLDOWN! 127.0.0.1 >nul 2>&1
 call :ms_timestamp
 call :log [!TIMESTAMP!] [看门狗] 🚀 正在重新启动Web服务...
 call "!VENV_PATH!\Scripts\activate.bat"
-start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --port !WEB_PORT!" < nul
+start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --excel-fill --port !WEB_PORT!" < nul
 call :ms_timestamp
 call :log [!TIMESTAMP!] [看门狗] ⏱️  等待Web服务启动...
 set "RESTART_WAIT=0"
@@ -1814,7 +1814,7 @@ ping -n !WEB_RESTART_COOLDOWN! 127.0.0.1 >nul 2>&1
 call :ms_timestamp
 call :log [!TIMESTAMP!] [AutoRestart] 正在重新启动Web服务...
 call "!VENV_PATH!\Scripts\activate.bat"
-start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --port !WEB_PORT!" < nul
+start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --excel-fill --port !WEB_PORT!" < nul
 call :ms_timestamp
 call :log [!TIMESTAMP!] [AutoRestart] 等待Web服务启动...
 set "RESTART_WAIT=0"
@@ -1883,7 +1883,7 @@ ping -n !WEB_RESTART_COOLDOWN! 127.0.0.1 >nul 2>&1
 call :ms_timestamp
 call :log [!TIMESTAMP!] [DaemonGuard] 🚀 正在重新启动守护进程...
 call "!VENV_PATH!\Scripts\activate.bat"
-start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --watchdog --web --port !WEB_PORT!" < nul
+start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --watchdog --web --excel-fill --port !WEB_PORT!" < nul
 call :ms_timestamp
 call :log [!TIMESTAMP!] [DaemonGuard] ⏱️  等待Web服务启动...
 set "RESTART_WAIT=0"

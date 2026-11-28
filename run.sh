@@ -42,6 +42,8 @@ PW_PROC_NAMES="node|playwright"
 PY_PROC_NAMES="python|python3"
 NODE_PROC_NAMES="node"
 CFD_PROC_NAMES="cloudflared"
+HOSTC_INSTALL_TIMEOUT="${HOSTC_INSTALL_TIMEOUT:-120}"
+NPM_QUERY_TIMEOUT="${NPM_QUERY_TIMEOUT:-20}"
 
 # 统一平台目录名映射: macos / linux / windows
 get_platform_dir() {
@@ -92,6 +94,31 @@ log_console_only() {
 
 log_blank_console_only() {
     echo ""
+}
+
+# 带超时执行外部命令（macOS 自带没有 timeout 命令，这里用后台进程 + 轮询实现）
+# 用法: run_with_timeout <超时秒数> <命令及其参数...>
+# 返回: 命令自身退出码；超时被强杀时返回 124（与 GNU timeout 约定一致）
+run_with_timeout() {
+    local timeout_sec="$1"
+    shift
+    local _cmd_pid _waited=0 _rc=0
+    "$@" &
+    _cmd_pid=$!
+    while kill -0 "$_cmd_pid" 2>/dev/null; do
+        if [ "$_waited" -ge "$timeout_sec" ]; then
+            kill -TERM "$_cmd_pid" 2>/dev/null
+            sleep 1
+            kill -KILL "$_cmd_pid" 2>/dev/null
+            wait "$_cmd_pid" 2>/dev/null
+            return 124
+        fi
+        sleep 1
+        _waited=$((_waited + 1))
+    done
+    wait "$_cmd_pid"
+    _rc=$?
+    return $_rc
 }
 
 check_prerequisites() {
@@ -249,11 +276,17 @@ pre_launch() {
     log_blank
     log "[*] 检查 hostc 隧道工具..."
     HOSTC_BIN="$(pwd)/dist/node_modules/.bin/hostc"
-    if [ ! -f "$HOSTC_BIN" ]; then
-        log "[*] 本地未找到 hostc，开始安装..."
-        install_hostc
+    if [ -f "$HOSTC_BIN" ] && [ ! -x "$HOSTC_BIN" ]; then
+        chmod +x "$HOSTC_BIN" 2>/dev/null || true
     fi
-    if [ -f "$HOSTC_BIN" ]; then
+    if [ ! -x "$HOSTC_BIN" ]; then
+        log "[*] 本地未找到可执行的 hostc，开始安装..."
+        install_hostc
+        if [ -f "$HOSTC_BIN" ] && [ ! -x "$HOSTC_BIN" ]; then
+            chmod +x "$HOSTC_BIN" 2>/dev/null || true
+        fi
+    fi
+    if [ -x "$HOSTC_BIN" ]; then
         HOSTC_VER=$("$HOSTC_BIN" --version 2>/dev/null || echo "unknown")
         log "[*] 当前 hostc 版本: v${HOSTC_VER}"
         
@@ -263,14 +296,14 @@ pre_launch() {
             log "[*] 已跳过 hostc 版本升级检查"
         elif [ "$hostc_vrc" -eq 1 ]; then
             log "[*] 检测到新版本，正在自动升级 hostc..."
-            install_hostc
+            install_hostc force
             HOSTC_VER=$("$HOSTC_BIN" --version 2>/dev/null || echo "unknown")
             log "[*] hostc 已升级到最新版: v${HOSTC_VER}"
         else
             log "[*] hostc v${HOSTC_VER} 已是最新版本"
         fi
     else
-        log "[WARNING] hostc 安装失败，隧道将不可用"
+        log "[WARNING] hostc 不可用，隧道将不可用（Web 服务与局域网访问不受影响）"
     fi
 
     log_blank
@@ -278,7 +311,7 @@ pre_launch() {
     CFD_BIN=$(get_cloudflared_path)
     if [ ! -f "$CFD_BIN" ]; then
         local _npm_cfd="$(pwd)/dist/node_modules/.bin/cloudflared"
-        if [ -f "$_npm_cfd" ]; then
+        if [ -f "$_npm_cfd" ] && "$_npm_cfd" --version > /dev/null 2>&1; then
             CFD_BIN="$_npm_cfd"
         elif command -v cloudflared &> /dev/null; then
             CFD_BIN="cloudflared"
@@ -304,7 +337,7 @@ pre_launch() {
 
     log_blank
     log "[*] 启动 hostc 隧道（后台运行）..."
-    if [ -f "$HOSTC_BIN" ]; then
+    if [ -x "$HOSTC_BIN" ]; then
         "$HOSTC_BIN" "127.0.0.1:$WEB_PORT" < /dev/null &
         log "[*] hostc 已在后台启动"
     fi
@@ -1258,7 +1291,7 @@ install_cloudflared() {
     mkdir -p "$(pwd)/tools/cloudflared/${plat_dir}"
     
     local latest_tag
-    latest_tag=$(curl -sL "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
+    latest_tag=$(curl -sL --connect-timeout 5 --max-time 12 "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
     
     if [ -z "$latest_tag" ]; then
         log "[WARNING] 无法从 GitHub 获取 cloudflared 最新版本"
@@ -1273,7 +1306,7 @@ install_cloudflared() {
     target_path=$(get_cloudflared_path)
     
     log "[*] 下载 cloudflared ${latest_tag} (${os_name}-${os_arch})..."
-    if curl -sL --fail -o "$target_path" "$download_url" 2>/dev/null; then
+    if curl -sL --fail --connect-timeout 5 --max-time 180 -o "$target_path" "$download_url" 2>/dev/null; then
         chmod +x "$target_path" 2>/dev/null || true
         log "[*] cloudflared 安装成功: $("$target_path" --version 2>/dev/null)"
     else
@@ -1294,7 +1327,7 @@ check_cloudflared_latest_version() {
     log "[*] 检查 cloudflared 最新版本..."
     
     local latest_ver=""
-    latest_ver=$(curl -sL "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/' | sed 's/^v//')
+    latest_ver=$(curl -sL --connect-timeout 5 --max-time 12 "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/' | sed 's/^v//')
     
     if [ -z "$latest_ver" ]; then
         log "[WARNING] 无法从 GitHub 获取 cloudflared 最新版本信息，跳过升级检查"
@@ -1312,7 +1345,25 @@ check_cloudflared_latest_version() {
 }
 
 install_hostc() {
+    local _force="${1:-}"
+
     log "[*] CDN轮询安装 hostc..."
+
+    local _hostc_prefix="$(pwd)/dist"
+    local _hostc_bin="${_hostc_prefix}/node_modules/.bin/hostc"
+
+    if [ "$_force" != "force" ] && [ -f "$_hostc_bin" ]; then
+        chmod +x "$_hostc_bin" 2>/dev/null || true
+        if [ -x "$_hostc_bin" ]; then
+            log "[*] 本地已有可执行 hostc，跳过安装"
+            return 0
+        fi
+    fi
+
+    if ! command -v npm &> /dev/null; then
+        log "[ERROR] 未检测到 npm，无法安装 hostc（请先安装 Node.js 后重试）"
+        return 1
+    fi
 
     declare -a HOSTC_MIRRORS=(
         "https://registry.npmmirror.com|npmmirror淘宝"
@@ -1343,13 +1394,53 @@ install_hostc() {
     done
 
     log "[*] 最快hostc镜像: $HOSTC_BEST_NAME [${HOSTC_MIN_TIME}ms]"
-    log "[*] 使用最佳镜像安装 hostc..."
-    npm install hostc@latest --registry "$HOSTC_BEST_MIRROR" --prefix dist 2>/dev/null
-    if [ $? -ne 0 ]; then
-        log "[ERROR] hostc 安装失败"
-    else
-        log "[*] hostc 安装成功"
+
+    declare -a _hostc_order=()
+    _hostc_order+=("$HOSTC_BEST_MIRROR")
+    for hostc_mirror_entry in "${HOSTC_MIRRORS[@]}"; do
+        IFS='|' read -r H_URL H_NAME <<< "$hostc_mirror_entry"
+        if [ "$H_URL" = "$HOSTC_BEST_MIRROR" ]; then
+            continue
+        fi
+        _hostc_order+=("$H_URL")
+    done
+
+    local _npm_log="$(pwd)/file/hostc_install.log"
+    mkdir -p "$(dirname "$_npm_log")" 2>/dev/null || true
+
+    local _attempt=0
+    local _total=${#_hostc_order[@]}
+    for _reg in "${_hostc_order[@]}"; do
+        _attempt=$((_attempt + 1))
+        log "[*] 使用最佳镜像安装 hostc（第 ${_attempt}/${_total} 次，单次上限 ${HOSTC_INSTALL_TIMEOUT}s）: $_reg"
+
+        run_with_timeout "$HOSTC_INSTALL_TIMEOUT" npm install hostc@latest \
+            --registry "$_reg" \
+            --prefix "$_hostc_prefix" \
+            --no-audit --no-fund --loglevel=error > "$_npm_log" 2>&1
+        local _rc=$?
+
+        if [ "$_rc" -eq 0 ] && [ -f "$_hostc_bin" ]; then
+            chmod +x "$_hostc_bin" 2>/dev/null || true
+            log "[*] hostc 安装成功: v$("$_hostc_bin" --version 2>/dev/null || echo unknown)"
+            return 0
+        fi
+
+        if [ "$_rc" -eq 124 ]; then
+            log "    [WARNING] 该镜像 ${HOSTC_INSTALL_TIMEOUT}s 未完成，已终止并切换下一个"
+        else
+            log "    [WARNING] 该镜像安装失败（退出码 ${_rc}），切换下一个"
+        fi
+    done
+
+    log "[ERROR] hostc 安装失败（${_total} 个镜像均已尝试）"
+    log "        详细日志: $_npm_log"
+    if [ -s "$_npm_log" ]; then
+        tail -n 5 "$_npm_log" 2>/dev/null | while IFS= read -r _line; do
+            log "        $_line"
+        done
     fi
+    return 1
 }
 
 
@@ -1365,9 +1456,16 @@ check_hostc_latest_version() {
     fi
     
     log "[*] 检查 hostc 最新版本..."
-    
-    # 获取最新版本号
-    local latest_ver=$(npm view hostc version 2>/dev/null || echo "")
+
+    if ! command -v npm &> /dev/null; then
+        log "[WARNING] 未检测到 npm，跳过 hostc 版本检查"
+        return 2
+    fi
+
+    # 获取最新版本号（带超时，避免 npm 网络卡住阻塞启动）
+    local latest_ver=""
+    latest_ver=$(run_with_timeout "$NPM_QUERY_TIMEOUT" npm view hostc version 2>/dev/null || echo "")
+    latest_ver=$(printf '%s' "$latest_ver" | tr -d '\r\n' | tail -c 32)
     
     if [ -z "$latest_ver" ]; then
         log "[WARNING] 无法获取 hostc 最新版本信息，跳过升级检查"
@@ -1721,7 +1819,7 @@ run_web() {
     
     if [ "$USE_WATCHDOG_DAEMON" = "1" ]; then
         log "[*] 内置看门狗守护模式（main.py --watchdog）启动中..."
-        nohup "$VENV_PY" main.py --watchdog --web --port "$WEB_PORT" \
+        nohup "$VENV_PY" main.py --watchdog --web --excel-fill --port "$WEB_PORT" \
             >> "$(pwd)/file/watchdog_daemon.log" 2>&1 &
         PYTHON_PID=$!
         WATCHDOG_PID=$PYTHON_PID
@@ -1729,7 +1827,7 @@ run_web() {
         log "[*] 内置守护进程已启动 (PID: $PYTHON_PID)"
     else
         log "[*] 使用标准模式启动..."
-        nohup "$VENV_PY" main.py --web --port "$WEB_PORT" < /dev/null &
+        nohup "$VENV_PY" main.py --web --excel-fill --port "$WEB_PORT" < /dev/null &
         PYTHON_PID=$!
         echo "$PYTHON_PID" > "$(pwd)/file/web.pid"
         log "[*] Web服务已启动 (PID: $PYTHON_PID)"
@@ -1856,7 +1954,7 @@ run_web() {
                     log "[看门狗] 🚀 正在重新启动Web服务..."
                     resolve_venv_paths
                     activate_venv
-                    "$VENV_PY" main.py --web --port "$WEB_PORT" < /dev/null &
+                    "$VENV_PY" main.py --web --excel-fill --port "$WEB_PORT" < /dev/null &
                     PYTHON_PID=$!
 
                     log "[看门狗] ⏱️  等待Web服务启动..."
@@ -1936,7 +2034,7 @@ run_web() {
             log "[DaemonGuard] 正在重新启动守护进程..."
             resolve_venv_paths
             activate_venv
-            nohup "$VENV_PY" main.py --watchdog --web --port "$WEB_PORT" \
+            nohup "$VENV_PY" main.py --watchdog --web --excel-fill --port "$WEB_PORT" \
                 >> "$(pwd)/file/watchdog_daemon.log" 2>&1 &
             PYTHON_PID=$!
             WATCHDOG_PID=$PYTHON_PID
@@ -1991,7 +2089,7 @@ run_web() {
             log "[AutoRestart] 正在重新启动Web服务..."
             resolve_venv_paths
             activate_venv
-            "$VENV_PY" main.py --web --port "$WEB_PORT" < /dev/null &
+            "$VENV_PY" main.py --web --excel-fill --port "$WEB_PORT" < /dev/null &
             PYTHON_PID=$!
 
             log "[AutoRestart] 等待Web服务启动..."
