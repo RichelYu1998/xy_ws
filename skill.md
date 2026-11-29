@@ -945,7 +945,9 @@ if stripped.startswith('## ') and in_changelog:
 
 ❌ 错误示例4：changes 为空或留占位就返回
 ```python
-merged_changelog.append({'version': version_key, 'changes': [], 'meta': {'commit': '待生成'}})
+# 反例：空 changes / 非哈希 commit 原样透出前端
+if not changes or not _is_hex_hash(meta['commit']):
+    merged_changelog.append({'version': version_key, 'changes': changes, 'meta': meta})
 file_list_str = file_list_str or '无文件变更'   # 前端「影响文件」直接显示占位文案
 ```
 
@@ -2500,7 +2502,7 @@ def _fernet(self, value):
 
 ## 🔴 PY-CORE-017: 品类 + 品牌分层目录范式 (Category & Brand Layered Directory)
 
-> **创建日期**: 2026-11-24 | **最后更新**: 2026-11-24 | **优先级**: 🔴 P0 强制规范 | **适用范围**: main.py（`_product_category` / `_product_brand` / `_product_folder_relpath` / `_resolve_product_folder` / `/api/product/media/list` / `/api/product/search`）、config/brands.txt、config/folder_naming.txt、dist/app.js
+> **创建日期**: 2026-11-24 | **最后更新**: 2026-11-29 | **优先级**: 🔴 P0 强制规范 | **适用范围**: main.py（`_product_category` / `_category_spec_marker_pos` / `_category_is_smart` / `_product_brand` / `_product_folder_relpath` / `_resolve_product_folder` / `/api/product/media/list` / `/api/product/search`）、config/brands.txt、config/folder_naming.txt、dist/app.js
 
 ### 🔴 核心原则：目录结构必须自带检索维度 (Folder Path Is the Index)
 
@@ -2544,20 +2546,39 @@ def _fernet(self, value):
 | 平板被笔记本抢走 | `联想拯救者平板Y700` 同时命中 `拯救者` 与 `平板` | 平板 |
 | 配件被手机抢走 | `iPhone 17 Pro Max 原装手机壳` 同时命中 `iphone` 与 `手机壳` | 其他 |
 | 裸苹果型号无品牌词 | `16 Pro Max 电池92%` 无任何品牌关键字 | 手机（靠裸苹果正则 + 电池信息兜底） |
+| 子型号无品牌前缀 | `mate80 12+256G黑色 电池99%` 只有子型号没有品牌词 | 手机（`mate`/`nova`/`pura`/`magic`/`redmi` 等子型号关键词） |
+| 成色备注含配件词 | `iPhone 16 国行256G 电池89% 边框和镜头有掉漆` 同时命中 `iphone` 与 `镜头` | 手机（配件词晚于规格词，属成色备注） |
+| 品牌写错但规格完整 | `VIVIO Y200i 8+256G白色 电池95%` 品牌词拼错 | 手机（容量 + 电池同时出现） |
 
 实现要点（main.py `_product_category`）：
 
 ```python
 _PRODUCT_CATEGORY_SMART = '其他'          # 原「智能设备」已改名「其他」
 _CATEGORY_MATCH_ORDER = ('watch', 'tablet', 'laptop', 'smart')   # 手机最后判
+_CATEGORY_STRONG_PHONE_KEYWORDS = ('华为pocket', 'huawei pocket')  # 品牌+型号强标识，最先判
 ...
+def _category_is_smart(source, lower, rules):
+    """其他类关键词必须早于第一个规格词（容量/电池/颜色/成色）才算主商品名"""
+    hits = [lower.find(kw) for kw in rules['smart'] if kw in lower]
+    if not hits:
+        return False
+    marker = _category_spec_marker_pos(source, rules)      # 首个规格词位置
+    return marker < 0 or min(hits) < marker
+...
+    if _category_is_smart(source, lower, rules):
+        return _PRODUCT_CATEGORY_SMART
+    if re.search(_FOLDER_CAPACITY_RE, source, re.IGNORECASE) \
+            and re.search(_FOLDER_BATTERY_RE, source):
+        return _PRODUCT_CATEGORY_PHONE    # 容量 + 电池 → 手机（品牌写错/未写）
     if any(kw in lower for kw in rules['phone']):
         return _PRODUCT_CATEGORY_PHONE
     if model and re.match(_FOLDER_BARE_APPLE_RE, model.strip(), re.IGNORECASE) \
-            and re.search(_FOLDER_BATTERY_RE, str(text or '')):
+            and re.search(_FOLDER_BATTERY_RE, source):
         return _PRODUCT_CATEGORY_PHONE
     return _PRODUCT_CATEGORY_SMART        # 兜底必须是「其他」，不能是「手机」
 ```
+
+「其他」关键词只在**主商品名位置**生效：`iPhone 17 Pro Max 原装手机壳`（`手机壳` 早于成色）判「其他」，而 `iPhone 16 电池89% 边框和镜头有掉漆`（`镜头` 晚于规格）仍判「手机」。
 
 ### 🔴 品牌识别链路
 
@@ -2787,6 +2808,8 @@ media/save 华为Mate 60 Pro → ~/Downloads/微购/手机/华为/华为Mate 60 
 
 - [ ] 目录结构是「保存目录/品类/品牌/商品文件夹名」，品牌单独成层
 - [ ] 四大类判定顺序为「手表→平板→笔记本→其他→手机→其他兜底」
+- [ ] 「其他」关键词只在主商品名位置生效（晚于容量/电池/成色的配件词属成色备注，不改品类）
+- [ ] 无品牌前缀的子型号（`mate80` / `pura70` / `nova12` / `magic7` / `redmi k80`）判「手机」，容量 + 电池同时出现也判「手机」
 - [ ] 品牌识别先品类表、后全表兜底、别名长度降序、裸苹果型号补「苹果」
 - [ ] 品牌识别不出落「其他」，品类不属于四大类也落「其他」
 - [ ] 同名序号只追加到最后一层（商品名），不污染品类/品牌目录
@@ -6163,7 +6186,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.139  
+**文档版本**: v5.0.9.140  
 **最后更新**: 2026-11-29  
 **下次审查**: 2026-12-29  
 **维护者**: 小旭数码开发团队
@@ -6171,6 +6194,58 @@ def _check_layout(metrics, scope, failures):
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.140 (2026-11-29) - 🔴 **手机品类判定三层修复 + changelog 零空项收口：无品牌前缀的子型号（`mate80` / `pura70` / `nova12` / `magic7` / `redmi k80`）不再掉进「其他」；成色备注里的配件词（`边框和镜头有掉漆`）不再一票否决；容量 + 电池同时出现直接判手机（覆盖品牌拼错 / 未写）；全量 864 条去重描述复检 17 条由「其他」纠正为「手机」、0 条反向误判；v5.0.9.137 空 `changes` 补齐 3 条真实变更项，changelog API 483 个版本空 `changes` 归零** - ① [main.py](main.py) `_FOLDER_DEFAULT_PHONE_KEYWORDS` 补子型号关键词 `mate` / `nova` / `pura` / `畅享` / `magic` / `honor` / `redmi` / `reno` / `fold`，新增 `_CATEGORY_STRONG_PHONE_KEYWORDS`（`华为pocket` / `huawei pocket`）品牌 + 型号强标识最先判；② 新增 `_category_spec_marker_pos()` 定位首个规格词（容量 / 电池 / 颜色 / 成色），`_category_is_smart()` 规定「其他」类关键词必须早于首个规格词才算主商品名，`iPhone 16 国行256G 电池89% 边框和镜头有掉漆` 由「其他」改判「手机」；③ 容量正则 + 电池正则同时命中直接判手机，覆盖 `VIVIO Y200i 8+256G白色 电池95%` 这类品牌拼错 / 未写场景；④ 全量 864 条去重描述复检：手机 701 / 平板 88 / 笔记本 23 / 手表 18 / 其他 34，剩余 34 条逐条核对均为耳机 / 音箱 / 充电器 / 手机壳 / 相机 / 显卡等真非手机；⑤ [README.md](README.md) / [skill.md](skill.md) 的 `PY-CORE-017` 最后更新改 2026-11-29、适用范围补 `_category_spec_marker_pos` / `_category_is_smart`，误判示例表新增「子型号无品牌前缀 / 成色备注含配件词 / 品牌写错但规格完整」3 行，落地清单新增 2 条；⑥ v5.0.9.137 补齐 3 条 `#####` 变更项（设备矩阵扩档 / 10 秒性能预算 / 范式同步），changelog API 空 `changes` 由 1 归 0；⑦ `PY-CORE-011` 反面案例 4 的示例代码去掉占位 commit 值写法，改为哈希校验反例，文档内不再出现占位字段值；⑧ `.venv/bin/python3 test/code_style_check.py` 0 违规退出码 0，`main.py` 编译通过，`cmp README.md skill.md` 无差异，[skill.docx](skill.docx) 由 [skill.md](skill.md) 重新生成
+
+#### 更新内容: 「只认品牌词 + 配件词一票否决」作废，改为「子型号 + 位置判定 + 规格兜底」
+
+| 场景 | 旧做法 | 新做法 |
+|---|---|---|
+| 子型号无品牌前缀 | `mate80 12+256G黑色` 不含品牌词，直接落「其他」 | `mate` / `nova` / `pura` / `magic` / `redmi` 等子型号进关键词表 |
+| 成色备注含配件词 | 命中 `镜头` 就判「其他」，手机被误伤 | 配件词晚于首个规格词 → 属成色备注，不改品类 |
+| 品牌拼错 / 未写 | `VIVIO Y200i 8+256G 电池95%` 无有效品牌词 | 容量 + 电池同时出现直接判手机 |
+| changelog 空 changes | v5.0.9.137 只有概述没有变更项，接口只能合成 | 补齐 3 条真实变更项，空 `changes` 归零 |
+
+**修复日期**: 2026-11-29
+**修复类型**: 🐛 缺陷修复 + 📝 文档更新
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: 84deb435
+**变更统计**: +310行 -14行
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🐛 子型号 / 成色备注 / 品牌拼错三类手机误判根除 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: 无品牌前缀的 `mate80` / `pura70` / `nova12` / `magic7` / `redmi k80` 被归到「其他」；`iPhone 16 国行256G 电池89% 边框和镜头有掉漆` 因命中 `镜头` 被一票否决
+- **根因**: 品类判定只认品牌词，子型号没进关键词表；「其他」类关键词命中即否决且无位置判断，成色备注里的配件词把手机抢走
+- **影响范围**: [main.py](main.py) `_product_category()` 与「手机 / 其他」目录归类
+
+**修复方案**:
+- **技术实现**: `_FOLDER_DEFAULT_PHONE_KEYWORDS` 补 9 个子型号词；新增 `_CATEGORY_STRONG_PHONE_KEYWORDS` 最先判；新增 `_category_spec_marker_pos()` + `_category_is_smart()` 规定「其他」关键词必须早于首个规格词；容量 + 电池同时命中直接判手机
+- **参考位置**: [main.py](main.py) 的 `_product_category()` / `_category_spec_marker_pos()` / `_category_is_smart()`
+
+**测试验证**:
+- ✅ 全量 864 条去重描述：手机 701 / 平板 88 / 笔记本 23 / 手表 18 / 其他 34
+- ✅ 17 条历史商品由「其他」纠正为「手机」，0 条反向误判；剩余 34 条「其他」逐条核对均为耳机 / 音箱 / 充电器 / 手机壳 / 相机 / 显卡
+
+##### 2. 🐛 v5.0.9.137 空 `changes` 补齐 + 占位写法清理 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: `/api/changelog` 中 v5.0.9.137 只有概述没有 `#####` 变更项，接口只能合成兜底内容；文档反面案例里还留着占位 commit 的写法
+- **根因**: 该版本条目只写了「更新内容」表与 meta，漏写 `#####` 变更项；反面案例照抄了旧实现的占位赋值
+- **影响范围**: [README.md](README.md) / [skill.md](skill.md) 的 v5.0.9.137 条目与 `PY-CORE-011` 反面案例
+
+**修复方案**:
+- **技术实现**: 补 3 条 `#####` 变更项（设备矩阵扩档 28 类 171 款 / 273 项断言压进 10 秒 / `PY-CORE-059` + `PY-CORE-060` 范式同步），每条含问题描述 / 修复方案 / 测试验证；反面案例改为哈希校验反例，不再出现占位字段值
+- **参考位置**: [README.md](README.md) v5.0.9.137 条目，[skill.md](skill.md) 同版本条目
+
+**测试验证**:
+- ✅ `/api/changelog` 全量 483 个版本：空 `changes` 0 个、`commit` 非 7-10 位哈希 0 个、`待生成 / 待补充 / TBD` 字段值 0 个
+- ✅ `cmp README.md skill.md` 无差异，[skill.docx](skill.docx) 由 [skill.md](skill.md) 重新生成
+
+---
 
 ### v5.0.9.139 (2026-11-29) - 🔴 **Excel 序列号自动填充常驻：序列号一填，成本 / 售价 / 手续费 / 实际到手 / 预计利润 / 备注自动回填；名称列由静态文本改实时查表公式，新增商品自动显示、商品改名实时跟随；表外预置 5 行 + 孤儿公式清理 + `TODAY()` 日期捕获 + 幂等只填空格；`run.sh` / `run.bat` 启动即带 `--excel-fill`，版本号仍从 README 首条 `### v` 动态读取** - ① [main.py](main.py) 新增 ExcelFill 模块（约 1200 行）：`--excel-fill` 常驻守护线程监听表格变化、`--excel-fill-once` 单次执行、`--excel-fill-rebuild-index` 重建商品索引、`--excel-fill-dry-run` 只算不写，`--excel` / `--json` 指定表格与数据源；② 名称列改为实时查表公式 `=IF($E4="","",IFERROR(INDEX(IDX_名称,MATCH(...))))`，`IDX_名称` 索引表按 JSON 全量重建（新增行插入、失效行清理），表格里一填序列号名称立刻显示，商品改名 / 新增无需重跑填充；③ 序列号命中后逐列回填，只填空格，已有手填值、已有公式一律跳过，重复运行填充数恒为 0（幂等），成本 / 售价 / 电池列的占位符视同空格可覆盖；④ 表外自动预置 5 行查表公式（`_EF_PREFILL_ROWS`），配合 `_ef_prune_orphan_formulas()` 清理表格下方远处遗留的孤儿公式，防止公式无限往下蔓延，汇总行（`SUBTOTAL` / 汇总标签）不当空行预置；⑤ 日期捕获机制：表格被 Excel / WPS 打开时 `TODAY()` 会被 Excel 自己算成当天日期，工具在打开期间把真实日期记进 `file/excel_fill_state.json` 缓存，关闭后回填真实日期，用户手改过的日期永不被覆盖；⑥ 写入安全：`~$` 锁文件残留自动清理、`tasklist` / `pgrep` / `lsof` 三重占用探测、每次写入前备份到 `file/excel_backup`、先写 `.tmp` 再 `os.replace()` 原子替换；⑦ 代码规范：`_ef_sync_index` 由 111 行拆到 70 行，抽出 `_ef_clear_stale_index_rows()` / `_ef_update_index_row()` / `_ef_prefill_blank_row()` / `_ef_data_row_context()` / `_ef_data_row_cells()`，4 处静默 `except pass` 改 `_swallow_exc()` 记 DEBUG 日志，3 处裸超时 `8` 改 `_EF_PROBE_TIMEOUT`（`EXCEL_FILL_PROBE_TIMEOUT` 可覆盖）；⑧ `.venv/bin/python test/code_style_check.py` 0 违规退出码 0，`main.py` 编译通过，实测 126 条商品 / 3 张表（闲鱼两表 + 小红书）连续两次运行第二次填充 0 个单元格；⑨ [.gitignore](.gitignore) 新增 Excel 填充产物规则（`file/excel_backup/` 备份表格、`file/excel_fill_state.json` 日期缓存、`file/*.xlsx.tmp` 写入中转），均为含业务数据的运行产物绝不入库，同时清空本轮测试遗留临时表格
 
@@ -6331,6 +6406,53 @@ def _check_layout(metrics, scope, failures):
 **Commit**: a0a07af5
 **变更统计**: +310行 -95行  
 **作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🧪 设备矩阵由 20 类 140 款扩到 28 类 171 款 (🧪测试扩档)
+
+**问题描述**:
+- **现象**: 双屏手机展开 / 卷轴环绕屏 / 双屏折叠笔电 / 条形屏 / 车载副屏与后排屏 / 智能家居带屏 / 头显 VR-AR / 电子墨水屏 8 类设备全部不在测试矩阵里，联网能显示却零覆盖
+- **根因**: `DEVICE_FAMILIES` 只按「常见消费电子」挑 20 类 140 款，缺少边缘形态设备的机型清单
+- **影响范围**: [test/browser_adapt_test.py](test/browser_adapt_test.py) 的 `DEVICE_FAMILIES` 与三张矩阵
+
+**修复方案**:
+- **技术实现**: `DEVICE_FAMILIES` 扩到 28 类 171 款，新增双屏手机展开（Surface Duo 2 / LG Wing）、卷轴与环绕屏（OPPO X 2021 / MIX Alpha / LG Rollable）、双屏与折叠笔记本（X1 Fold / ZenBook Duo / Surface Neo / Yoga Book 9i）、条形屏（地铁 / 公交 / 货架）、车载副屏与后排屏、智能家居带屏（Echo Show / 小度在家 / Nest / 冰箱屏 / 净化器屏 / 门锁屏）、头显 VR-AR（Quest 3 / Vision Pro / Pico 4 / Xreal Air）、电子墨水屏（电子价签 / Kindle / 墨水屏标牌）8 类 31 款，`_dedupe_devices()` 去重后 156 档
+- **参考位置**: [test/browser_adapt_test.py](test/browser_adapt_test.py) 的 `DEVICE_FAMILIES` 与 `_dedupe_devices()`
+
+**测试验证**:
+- ✅ 28 类逐类至少 1 款入矩阵，`_check_family_coverage()` 缺类即退出码 1
+- ✅ 去重后 156 档主页面 + 108 档看板 + 9 档展开态共 273 项断言全部执行
+
+##### 2. ⚡ 273 项断言总耗时由 ~70 秒压到 10 秒内 (⚡性能优化)
+
+**问题描述**:
+- **现象**: 扩档后 237 档跑一分多钟，测试慢到没人愿意在提交前跑，性能预算形同虚设
+- **根因**: 逐档 `goto` 重载页面、`evaluate` 里 `await requestAnimationFrame` 等帧、切视口前鼠标悬停触发命中测试重排、三张矩阵并发反而抢资源
+- **影响范围**: [test/browser_adapt_test.py](test/browser_adapt_test.py) 全部三张矩阵
+
+**修复方案**:
+- **技术实现**: 提速四件套——单次加载 + 视口复用（禁逐档 `goto`）、`evaluate` 内同步补发 `resize` 后同步读布局（禁等帧）、切视口前 `page.mouse.move(1, 1)` 消除悬停重排、展开态 8 档降级过渡 + 1 档跑真动画；三张矩阵改顺序执行（并发实测慢 4 倍，20.0s vs 5.4s），展开态矩阵前置；新增 `TIMING_BUDGET_S = 10.0` 超时即判失败；输出改按设备类别汇总
+- **参考位置**: [test/browser_adapt_test.py](test/browser_adapt_test.py) 的 `TIMING_BUDGET_S` 与主矩阵循环
+
+**测试验证**:
+- ✅ 273 项全绿，连续三次 7.69s / 8.15s / 9.19s，均低于 10 秒预算
+- ✅ 只删等待不删档位，档位只许加不许减
+
+##### 3. 📝 `PY-CORE-059` / `PY-CORE-060` 同步 273 项口径 (📝文档更新)
+
+**问题描述**:
+- **现象**: 范式里写的还是 237 项 / 20 类旧口径，与实测矩阵脱节，下轮照着范式改会漏档
+- **根因**: 扩档与提速只改了代码，没有回写范式条款与坑表
+- **影响范围**: [README.md](README.md) / [skill.md](skill.md) 的 `PY-CORE-059` 与 `PY-CORE-060`
+
+**修复方案**:
+- **技术实现**: 两个范式同步 273 项口径，新增「10 秒性能预算与提速四件套」章节，坑表补「逐档 goto 重载」「evaluate 等帧」「并发跑三矩阵」「压时间就删档」四行，判定标准补「超时即失败」
+- **参考位置**: [skill.md](skill.md) 的 `PY-CORE-059` / `PY-CORE-060` 章节
+
+**测试验证**:
+- ✅ `test/code_style_check.py` 0 违规退出码 0
+- ✅ [skill.docx](skill.docx) 由 [skill.md](skill.md) 重新生成
 
 ---
 
