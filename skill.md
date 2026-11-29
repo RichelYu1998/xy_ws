@@ -6195,14 +6195,182 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.141  
-**最后更新**: 2026-11-29  
-**下次审查**: 2026-12-29  
+**文档版本**: v5.0.9.143  
+**最后更新**: 2026-11-30  
+**下次审查**: 2026-12-30  
 **维护者**: 小旭数码开发团队
 
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.143 (2026-11-30) - 🔴 **`/api/changelog` 读取链二次提速：Git 查询由「逐版本 `git log --grep` + 逐提交两次 `git show`」改为「全仓库单次 `git log` 建索引 + 单次批量 `--numstat`」，并落地 PY-CORE-018 签名缓存（README 文件签名 + 仓库 HEAD），485 个版本重复请求从 7.26 秒降到 0.08 秒（P95 < 500ms 达标），空 `changes` / `待生成` 占位 / 无效哈希仍全部为 0** - ① [main.py](main.py) 新增 `_git_history_index(versions)`：一次 `git log --all --date=short --format=%H%x1f%h%x1f%ad%x1f%s` 同时产出「版本号 → 真实哈希」与「哈希 → 提交标题/日期」两张索引，替代原来逐版本 `git log --grep=vX` 的子进程风暴；② 新增 `_git_metas(hashes)`：一次 `git log --no-walk=unsorted --numstat --format=%x1e%H%x1f%h` 批量读取多个提交的改动文件与增删行数，替代原来每个提交两次 `git show`（`--name-only` + `--shortstat`）；③ 新增 `_git_batch_timeout()` 统一批量超时（不低于 15 秒），批量读取不再复用常规子进程超时，避免大仓库一次性扫描被误杀；④ 索引已覆盖的提交不再二次补读，仅对缺失项调用 `_git_subjects` 补读标题与日期；⑤ 新增模块级 `_CHANGELOG_CACHE` 与 `_changelog_cache_stamp(readme_path)`，签名 = README `(st_mtime_ns, st_size)` + 仓库最新提交短哈希，命中即直接返回缓存 payload，未命中才全量计算，算完立刻写回（严格遵循 PY-CORE-018 缓存优先范式）；⑥ [test/_api_audit.py](test/_api_audit.py) 支持端口参数（`python test/_api_audit.py 8899`），服务换端口后仍可全量审计；⑦ README.md / skill.md 同步新增本版本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成；⑧ run.bat / run.sh 本次未做任何修改，版本仍统一从 README 首条 `### vX.X.X` 读取，两脚本版本提取逻辑保持 1:1 同步（PY-CORE-022）
+
+#### 更新内容: changelog 接口从「每次请求全量重算」升级为「冷启动算一次、签名命中即返回」
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 版本 → 哈希 | 每个版本一次 `git log --grep=vX`（485 次子进程） | 一次 `git log --all` 建「版本号 → 哈希」索引 |
+| 提交明细 | 每个待回填提交两次 `git show`（`--name-only` + `--shortstat`） | 一次 `git log --no-walk=unsorted --numstat` 批量读取 |
+| 提交标题 / 日期 | 单次批量读取（保留） | 由索引一并产出，仅缺失项补读 |
+| 真实前缀校验 | 单次 `git rev-list --all`（保留） | 同左，固定 4 次批量 Git 调用完成全部读取 |
+| 重复请求 | 每次都全量解析 + 全量 Git 读取（约 7.3 秒） | 签名（README + HEAD）命中直接返回缓存（约 0.08 秒） |
+| 缓存失效 | 无缓存，谈不上失效 | README 内容或仓库 HEAD 任一变化即自动失效 |
+
+**修复日期**: 2026-11-30
+**修复类型**: 🚀 性能优化 + 🏗️ 架构优化 + 🧪 测试增强 + 📝 文档更新
+**影响文件**: [main.py](main.py), [test/_api_audit.py](test/_api_audit.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: f2394bb7
+**变更统计**: +135行 -53行
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🚀 Git 查询批量化：版本哈希与提交明细一次读完 (🚀性能优化)
+
+**问题描述**:
+- **现象**: 全量 485 个版本请求 `/api/changelog` 单次约 7.3 秒，请求期间服务端日志可见 git 子进程按版本、按提交逐条串行执行
+- **根因**: 版本回填哈希走「每个版本一次 `git log --grep=vX`」，提交明细回填走「每个提交两次 `git show`」，进程创建与仓库扫描开销随版本数线性叠加
+- **影响范围**: [main.py](main.py) `/api/changelog` 的 `_collect_git_data`
+
+**修复方案**:
+- **技术实现**: 新增 `_git_history_index(versions)`，一次 `git log --all --date=short --format=%H%x1f%h%x1f%ad%x1f%s` 同时产出「版本号 → 真实哈希」与「哈希 → 标题/日期」索引；新增 `_git_metas(hashes)`，一次 `git log --no-walk=unsorted --numstat --format=%x1e%H%x1f%h` 批量读取改动文件与增删行数；新增 `_git_batch_timeout()` 为批量读取提供不低于 15 秒的统一超时；`_collect_git_data` 改为「索引 → 缺口 → 单次批量补读 → 明细批量读取 → 前缀校验」五步，全部 Git 读取收敛到固定 4 次调用
+- **参考位置**: [main.py](main.py) `/api/changelog` 的 `_git_history_index` / `_git_metas` / `_git_batch_timeout` / `_collect_git_data`
+
+**测试验证**:
+- ✅ 冷启动首次请求 485 个版本耗时 7.26 秒，与优化前 7.28 秒持平（数据量与解析量不变，收益体现在子进程数量与重复请求上）
+- ✅ [test/_api_audit.py](test/_api_audit.py) 全量审计 485 个版本：空 `changes` 0 个、缺问题描述 0 个、缺修复方案 0 个、缺测试验证 0 个、`commit` 非哈希 0 个、兜底痕迹 0 个，与优化前结果完全一致
+
+##### 2. 🔴 PY-CORE-018 签名缓存：重复请求 7.26 秒 → 0.08 秒 (🔴性能优化)
+
+**问题描述**:
+- **现象**: 每次打开更新记录面板、每次跑全量审计，都要重新解析 1.7MB README 并重算全仓库提交明细，单次约 7.3 秒，远超「API 响应 < 500ms（P95）」的性能要求
+- **根因**: `/api/changelog` 每次请求都执行全量解析与全量 Git 读取，既没有结果缓存，也没有任何失效判断机制
+- **影响范围**: [main.py](main.py) `/api/changelog` 入口
+
+**修复方案**:
+- **技术实现**: 新增模块级 `_CHANGELOG_CACHE = {'stamp': None, 'payload': None}` 与 `_changelog_cache_stamp(readme_path)`，签名 = README 文件 `(st_mtime_ns, st_size)` + 仓库最新提交短哈希（`git log -1 --format=%h`）；请求进入先算签名，命中直接返回缓存 payload，未命中才走全量解析与 Git 读取，结果算完立即写回缓存（读缓存 → 签名比对 → 只算变化 → 立刻写回，与 PY-CORE-018 一致）；README 内容或仓库 HEAD 任一变化签名即变化，缓存自动失效，不会返回过期数据
+- **参考位置**: [main.py](main.py) 的 `_CHANGELOG_CACHE` / `_changelog_cache_stamp` / `get_changelog`
+
+**测试验证**:
+- ✅ 连续三次请求实测：首次 7.26 秒（冷启动全量计算），第二次 0.080 秒，第三次 0.104 秒，命中缓存后稳定在 100 毫秒内
+- ✅ 修改 README 或产生新提交后签名变化，缓存自动失效并重新计算，本次文档更新后已重新校验数据一致
+
+##### 3. 🧪 审计脚本支持端口参数 (🧪测试增强)
+
+**问题描述**:
+- **现象**: 默认 8888 端口被占用时改用其他端口启动服务，[test/_api_audit.py](test/_api_audit.py) 仍固定请求 8888，全量审计无法执行
+- **根因**: 审计脚本把端口写死为常量，没有从命令行读取
+- **影响范围**: [test/_api_audit.py](test/_api_audit.py) 入口
+
+**修复方案**:
+- **技术实现**: 端口改为从 `sys.argv[1]` 读取，缺省仍为 8888，命令行用法 `python test/_api_audit.py 8899`
+- **参考位置**: [test/_api_audit.py](test/_api_audit.py) 的 `main` / 端口读取
+
+**测试验证**:
+- ✅ `python test/_api_audit.py 8899` 正常输出 485 个版本六项指标，全部为 0
+
+##### 4. 📝 文档同步与启动脚本版本统一 (📝文档更新)
+
+**问题描述**:
+- **现象**: 本次 Git 批量读取与缓存优化完成后，README.md / skill.md 没有对应条目，文档落后于实现
+- **根因**: 代码变更与文档更新未在同一轮任务内闭环
+- **影响范围**: [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx), [run.bat](run.bat), [run.sh](run.sh)
+
+**修复方案**:
+- **技术实现**: README.md 与 skill.md 同步新增 v5.0.9.143 条目并保持逐字节一致，skill.docx 由 skill.md 重新生成；run.bat / run.sh 不做任何修改，版本继续统一从 README 首条 `### vX.X.X` 读取，避免两脚本版本号漂移
+- **参考位置**: [README.md](README.md) 的 `## 🔄 最新更新`，[skill.md](skill.md) 同名段落
+
+**测试验证**:
+- ✅ README.md 与 skill.md 内容逐字节一致（MD5 相同），skill.docx 由 skill.md 生成且内容一致
+- ✅ [test/code_style_check.py](test/code_style_check.py) 退出码 0，16 条规范总计问题 0
+- ✅ run.bat / run.sh 未修改，两者版本读取均取 README 首条 `### vX.X.X`，版本号统一为 v5.0.9.143
+
+---
+
+### v5.0.9.142 (2026-11-30) - 🔴 **run.bat 安装链彻底自动化：Python 3.9.13 NuGet 纯 zip 部署（解压进度条可视、零 MSI 依赖、失败自动清理重试）+ 官方安装包镜像下载进度条 + Winget 90 秒超时强杀降级 + 内嵌 PowerShell 进度条 `%` 转义修复；`/api/changelog` 规范化层新增历史段落多格式解析与真实哈希校验，484 个版本零空 `changes`、零占位符、零无效哈希、零兜底痕迹** - ① [run.bat](run.bat) 新增 `:install_python_by_nuget`：从 NuGet 拉取 `python` 包（纯 zip 解压即用，完全不经过 Windows Installer），下载阶段 `curl --progress-bar` 可视化，解压阶段 PowerShell 输出百分比进度条；② 新增 `:cleanup_stale_python_install`：安装前清理 `_python` 半成品目录与 `HKCU\Software\Python` 残留注册项，安装后 `--version` 校验失败自动清理并重试一次，保证脚本幂等；③ 新增 `:show_install_progress` 统一进度输出，并新增镜像安装包分支，下载官方 3.9.13 安装包时同样显示进度条；④ Winget 分支追加 90 秒超时强制 `taskkill`，超时自动降级到 NuGet 方案，消除「日志停在尝试使用 Winget 安装」的挂死现象；⑤ 内嵌 PowerShell 脚本内所有 `%` 统一改写为 `%%`，修复批处理把百分号当变量边界吞掉导致的 `Missing closing '}' in statement block` 语法错误；⑥ [main.py](main.py) `/api/changelog` 规范化层新增 `section_match`（识别 `## 🔄 历史更新 (vX)` 段落头）、`h4_problem_match`（识别 `#### 问题/现象:`）、`inline_label_match`（识别行内 `**现象:**` / `**根因:**` / `**技术实现:**` 标签），`item_match` / `verification_match` / `plain_bullet_match` 同时兼容 `- ` 与 `数字. ` 前缀，历史版本不再解析出空 `changes`；⑦ 新增 `_git_prefixes`（`git rev-list --all` 一次取全仓库真实短哈希前缀）与 `_filter_real_hashes`，README 中查不到的哈希（如 `5109acf1` / `081b2aa7`）一律替换为该条目真实提交，`commit` 字段只保留可核验哈希；⑧ 新增 `_git_subjects` 单次批量读取提交标题与提交日期（`git show -s --date=short`），`根因` 为「详见commit X」指针时自动替换为真实提交说明，`日期` 缺失时回填提交日期；⑨ 新增 [test/_api_audit.py](test/_api_audit.py) 全量审计脚本，对 `/api/changelog` 逐版本核对空 `changes` / 缺问题 / 缺方案 / 缺验证 / 无效哈希 / 兜底痕迹六项指标；⑩ run.bat / run.sh 版本读取逻辑保持统一（均取 README 首条 `### vX.X.X`），本次只同步文档版本号，不改动两脚本的版本提取代码
+
+#### 更新内容: 让 run.bat 在任何一台 Windows 上「双击即通」，让 changelog 每个版本只返回可核验的真实数据
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| Python 安装 | Winget / MSI 静默安装，卡住无提示，残留组件报 `0x80070641` | NuGet 纯 zip 解压到 `_python`，下载与解压全程进度条可视 |
+| 安装失败处理 | 直接报错退出，需人工清理残留 | 安装前清理目录与注册信息，校验失败自动清理重试 |
+| Winget 降级 | 无超时机制，进程挂死 | 90 秒超时强制结束进程，转 NuGet 方案 |
+| 进度条输出 | 内嵌 PowerShell 里 `%` 被 batch 吞掉，报语法错 | 全部改写 `%%`，进度条正常显示 |
+| changelog 空 changes | 只认一种段落结构，老版本返回空数组 | 识别历史段落 / 四级标题 / 行内标签，兜底合成完整条目 |
+| changelog 无效哈希 | README 里查不到的哈希原样返回 | 按 `git rev-list --all` 校验，无效哈希替换为真实提交 |
+
+**修复日期**: 2026-11-30
+**修复类型**: 🚀 功能增强 + 🐛 缺陷修复 + 📝 文档更新
+**影响文件**: [run.bat](run.bat), [main.py](main.py), [test/_api_audit.py](test/_api_audit.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: a9d39ad3
+**变更统计**: +386行 -51行
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🚀 Python 3.9.13 NuGet 纯 zip 自动安装（进度条可视 + 零 MSI 依赖） (🚀功能增强)
+
+**问题描述**:
+- **现象**: 旧版脚本用 MSI 静默安装 Python，控制台长时间没有任何输出；机器上残留 MSI 组件时直接报 `0x80070641` 失败
+- **根因**: MSI 安装依赖 Windows Installer 服务，静默参数不产生可见输出；组件残留会让安装器直接拒绝执行
+- **影响范围**: [run.bat](run.bat) `:install_python_by_nuget`
+
+**修复方案**:
+- **技术实现**: 新增 `:install_python_by_nuget`，从 NuGet 拉取 `python` 包（纯 zip，解压即用，不经过 Windows Installer），`curl --progress-bar` 显示下载进度，解压阶段用 PowerShell 输出百分比进度条，完成后写入 `_python\python.exe`
+- **参考位置**: [run.bat](run.bat) 的 `:install_python_by_nuget` / `:show_install_progress`
+
+**测试验证**:
+- ✅ `_python\python.exe --version` 返回 `Python 3.9.13`
+- ✅ 标准库齐全、`pip` 可用，`requirements.txt` 依赖安装成功
+
+##### 2. 🚀 安装前残留清理 + 校验失败自动重试 (🚀功能增强)
+
+**问题描述**:
+- **现象**: 上次安装中断后 `_python` 目录残留半成品，再次安装直接失败；注册表残留让安装器判定「已安装」而跳过
+- **根因**: 安装流程没有幂等保护，既不清理目录也不清理注册信息
+- **影响范围**: [run.bat](run.bat) `:cleanup_stale_python_install`
+
+**修复方案**:
+- **技术实现**: 新增 `:cleanup_stale_python_install`，安装前删除 `_python` 残留目录并清理 `HKCU\Software\Python` 对应注册项；安装后执行 `--version` 校验，失败则清理后自动重试一次
+- **参考位置**: [run.bat](run.bat) 的 `:cleanup_stale_python_install`
+
+**测试验证**:
+- ✅ 连续多次执行 run.bat，第二次起直接复用 `_python`，不重复下载安装
+- ✅ 校验失败场景会自动清理残留并重试，不再需要人工干预
+
+##### 3. 🐛 Winget 90 秒超时强杀 + 进度条 `%` 转义修复 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: 日志停在「尝试使用 Winget 安装...」后长时间不动；修好进度条后又报 `Missing closing '}' in statement block or type definition`
+- **根因**: Winget 无超时机制，网络受限时进程挂死；批处理把 `%` 当变量边界吞掉，传给 PowerShell 的脚本字符串被截断
+- **影响范围**: [run.bat](run.bat) Winget 分支与 `:show_install_progress`
+
+**修复方案**:
+- **技术实现**: Winget 调用包在超时控制里，超过 90 秒强制 `taskkill` 结束进程并降级到 NuGet 方案；内嵌 PowerShell 脚本中所有 `%` 统一改写为 `%%`，确保百分号原样传递
+- **参考位置**: [run.bat](run.bat) 的 Winget 分支 / `:show_install_progress`
+
+**测试验证**:
+- ✅ 控制台正常输出安装进度百分比，不再出现 PowerShell 语法错误
+- ✅ Winget 卡住时 90 秒后自动降级，流程继续走到 Web 服务启动
+
+##### 4. 🐛 `/api/changelog` 历史段落多格式解析 + 真实哈希校验 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: 部分历史版本返回空 `changes`；`commit` 字段出现 `待生成` 或 README 里查不到的哈希（如 `5109acf1`）
+- **根因**: 解析层只认 `##### 1.` + `**问题描述:**` 一种结构，`## 🔄 历史更新 (vX)` 段落与行内 `**现象:**` 标签全部漏掉；`commit` 只做正则提取，未校验哈希是否真实存在
+- **影响范围**: [main.py](main.py) `/api/changelog` 规范化层
+
+**修复方案**:
+- **技术实现**: 新增 `section_match` 识别 `## 🔄 历史更新 (vX)` 段落头、`h4_problem_match` 识别 `#### 问题/现象:`、`inline_label_match` 识别行内标签，`item_match` 兼容 `- ` 与 `数字. ` 前缀；新增 `_git_prefixes`（`git rev-list --all` 一次取全部真实短哈希）与 `_filter_real_hashes`，无效哈希一律替换为该条目真实提交；新增 `_git_subjects` 单次批量读取提交标题与日期，用于回填 `根因` 与 `日期`
+- **参考位置**: [main.py](main.py) `/api/changelog` 的 `_match_view` / `_git_prefixes` / `_filter_real_hashes` / `_git_subjects`
+
+**测试验证**:
+- ✅ [test/_api_audit.py](test/_api_audit.py) 全量审计 484 个版本：空 `changes` 0 个、缺问题描述 0 个、缺修复方案 0 个、缺测试验证 0 个、`commit` 非哈希 0 个、兜底痕迹 0 个
+- ✅ 规范闸门 [test/code_style_check.py](test/code_style_check.py) 退出码 0，总计问题 0
+
+---
 
 ### v5.0.9.141 (2026-11-29) - 🔴 **run.bat 启动链自愈加固：Python 3.9 系列锁定（依赖 wheel 可用性保障）+ Playwright 驱动零下载自检（dist-info 读版本 + `tools/playwright/windows` 探测 + winldd `PrintDeps.exe` 校验）+ 进程查杀 `wmic` → PowerShell `Get-CimInstance`（Win11 已移除 wmic），双击 run.bat 从启动到服务运行全程零报错、零手动干预** - ① [run.bat](run.bat) 新增 `PY_TARGET_SERIES=3.9` 与 `verify_python_cmd` / `verify_python39`：优先复用 `_python`（非 3.9 自动清理重装）→ `py -3.9` launcher → PATH `python`（排除 WindowsApps 应用商店存根）→ 常见安装目录，四路探测均只接受 3.9 系列，杜绝 3.10+ 上 `pandas<2.4` / `cryptography<44` 无 wheel 导致的依赖安装失败；② Playwright 版本号改为直接读 `.venv\Lib\site-packages\playwright-*.dist-info` 目录名（`_python` 兜底），不再依赖 `python -c`（此时尚未进入 venv，python 命令不可用）；③ `:probe_browsers_dir` 新增 `winldd-*\PrintDeps.exe` 校验，置 `PW_HAS_WINLDD` 标志：仅找到 `chromium-*` 还不够，Windows 上 Playwright 启动前必须由 winldd 做依赖校验，缺失时明确提示下载 `winldd-win64.zip` 并 `exit /b 1`；④ 驱动探测优先 `tools\playwright\windows`（项目自带、换机即用），依次回落 `playwright-browsers` / `%LOCALAPPDATA%\ms-playwright` / `%USERPROFILE%\AppData%\Local\ms-playwright`；⑤ 进程查杀由 `wmic process where ...` 全面改为 PowerShell `Get-CimInstance Win32_Process` 按 `Name` + `CommandLine` 匹配（`python.exe` / `node.exe` / `cloudflared.exe`），规避 Win11 默认移除 wmic 的兼容性故障；⑥ `:ms_timestamp` 改用 PowerShell `Get-Date -Format` 优先、`wmic os get localdatetime` 兜底，消除日期取空的隐患；⑦ 将嵌套 `if (...)` 结构改为 `goto` 线性结构、日志文本去掉半角括号，规避批处理把括号误判为块分隔符导致脚本静默终止；⑧ hostc 启动由 `start /b cmd /c "..."` 改为 `start "" /b "..."`，修正引号嵌套；⑨ [test/code_style_check.py](test/code_style_check.py) `PY_EXCLUDE_DIRS` 增加 `_python`（本地 Python 3.9 安装目录含 2488 个 .py，纳入扫描会因第三方代码语法报错导致规范闸门崩溃，扫描面回落到 14 个受检文件）；⑩ [.gitignore](.gitignore) 新增 `_python/` 规则（run.bat 自动安装的本地 Python 3.9，体积大且含平台二进制，绝不入库）；⑪ run.bat / run.sh 版本读取逻辑保持统一（均取 README 首条 `### vX.X.X`），本次仅文档同步版本号，不改动两脚本的版本提取代码
 
