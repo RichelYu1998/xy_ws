@@ -15746,6 +15746,12 @@ if __name__ == '__main__':
                 in_changelog = False
                 ver_num = r'([0-9]+(?:\.[0-9]+)*)'
 
+                def _match_view(match):
+                    """把只带版本号一个分组的匹配结果包装成与多分组匹配一致的对象"""
+                    if match is None:
+                        return None
+                    return type('VM', (), {'group': lambda self, n: match.group(n) if n <= match.lastindex else ''})()
+
                 def _close_entry():
                     nonlocal current_entry, current_change, current_block_type
                     if not current_entry:
@@ -15781,9 +15787,11 @@ if __name__ == '__main__':
                     if not version_match:
                         version_match = re.match(r'##\s+v' + ver_num + r'\s+\(([^)]+)\)', line.split(' - ')[0].strip())
                     if not version_match:
+                        section_match = re.match(r'^##\s+.*?\(v' + ver_num + r'\)\s*$', stripped)
+                        version_match = _match_view(section_match)
+                    if not version_match:
                         m_no_date = re.match(r'(?:###|##)\s+v' + ver_num + r'\s+', stripped)
-                        if m_no_date:
-                            version_match = type('VM', (), {'group': lambda self, n: m_no_date.group(n) if n <= m_no_date.lastindex else ''})()
+                        version_match = _match_view(m_no_date)
                     if version_match:
                         _close_entry()
                         current_entry = {
@@ -15836,11 +15844,64 @@ if __name__ == '__main__':
                         }
                         current_block_type = None
                         continue
-                    block_header_match = re.match(r'^\*\*(问题描述|修复方案|测试验证|说明|核心改进|补充说明)\*\*:\s*$', stripped)
+                    h4_problem_match = re.match(r'^####\s+(?:问题|现象)\s*[:：]\s*(.+)$', stripped)
+                    if h4_problem_match and current_entry:
+                        title_text = h4_problem_match.group(1).strip()
+                        if current_change and (current_change['problem'] or current_change['solution'] or current_change['verification']):
+                            current_entry['changes'].append(current_change)
+                            current_change = None
+                        if current_change is None:
+                            current_change = {
+                                'id': str(len(current_entry['changes']) + 1),
+                                'title': title_text,
+                                'tag': '📝版本更新',
+                                'problem': {},
+                                'solution': {},
+                                'verification': []
+                            }
+                        else:
+                            current_change['title'] = title_text
+                        current_block_type = None
+                        continue
+                    inline_labels = ('现象', '根因', '根本原因', '影响范围', '技术实现', '参考位置', '修复效果', '验证结果')
+                    inline_label_match = re.match(r'^\*\*(' + '|'.join(inline_labels) + r')\*\*:\s*(.*)$', stripped)
+                    if inline_label_match and current_change:
+                        label, value = inline_label_match.group(1), inline_label_match.group(2).strip()
+                        if label == '现象':
+                            current_change['problem']['phenomenon'] = value
+                            current_block_type = '问题描述'
+                        elif label in ('根因', '根本原因'):
+                            current_change['problem']['root_cause'] = value
+                            current_block_type = '问题描述'
+                        elif label == '影响范围':
+                            current_change['problem']['scope'] = value
+                            current_block_type = '问题描述'
+                        elif label == '技术实现':
+                            current_change['solution']['implementation'] = value
+                            current_block_type = '修复方案'
+                        elif label == '参考位置':
+                            current_change['solution']['reference'] = value
+                            current_block_type = '修复方案'
+                        else:
+                            if value:
+                                current_change['verification'].append(value)
+                            current_block_type = '测试验证'
+                        continue
+                    block_header_match = re.match(r'^\*\*(问题描述|修复方案|测试验证|说明|核心改进|补充说明)\*\*:\s*(.*)$', stripped)
                     if block_header_match and current_change:
                         current_block_type = block_header_match.group(1)
+                        inline_value = block_header_match.group(2).strip()
+                        if inline_value:
+                            if current_block_type == '问题描述':
+                                current_change['problem']['phenomenon'] = inline_value
+                            elif current_block_type == '修复方案':
+                                current_change['solution']['implementation'] = inline_value
+                            elif current_block_type == '测试验证':
+                                current_change['verification'].append(inline_value)
+                            else:
+                                current_change['solution']['implementation'] = inline_value
                         continue
-                    item_match = re.match(r'^-\s+\*\*(.+?)\*\*\s*[-–:]?\s*(.*)', stripped)
+                    item_match = re.match(r'^(?:-\s+|\d+\.\s+)\*\*(.+?)\*\*\s*[-–:]?\s*(.*)', stripped)
                     if item_match and current_change and current_block_type:
                         item_title = item_match.group(1).strip()
                         item_desc = item_match.group(2).strip()
@@ -15866,16 +15927,21 @@ if __name__ == '__main__':
                                 exist_impl = current_change['solution'].get('implementation', '')
                                 current_change['solution']['implementation'] = f'{exist_impl}; {item_title}: {item_desc}'.strip('; ') if exist_impl else f'{item_title}: {item_desc}'
                         continue
-                    verification_match = re.match(r'^-\s*(✅|❌|⚠️)?\s*(.*)', stripped)
+                    verification_match = re.match(r'^(?:-\s*|\d+\.\s+)(✅|❌|⚠️)?\s*(.*)', stripped)
                     if verification_match and current_change and current_block_type == '测试验证':
-                        current_change['verification'].append(verification_match.group(2).strip())
+                        verification_text = verification_match.group(2).strip()
+                        if verification_text and verification_text != '--':
+                            current_change['verification'].append(verification_text)
                         continue
-                    plain_bullet_match = re.match(r'^-\s+(.*)', stripped)
-                    if plain_bullet_match and current_change and current_block_type in ('说明', '补充说明', '核心改进'):
+                    plain_bullet_match = re.match(r'^(?:-\s+|\d+\.\s+)(.*)', stripped)
+                    bullet_block_types = ('说明', '补充说明', '核心改进', '修复方案', '问题描述')
+                    if plain_bullet_match and current_change and current_block_type in bullet_block_types:
                         bullet_text = plain_bullet_match.group(1).strip()
                         if bullet_text:
-                            exist_impl = current_change['solution'].get('implementation', '')
-                            current_change['solution']['implementation'] = f'{exist_impl}; {bullet_text}' if exist_impl else bullet_text
+                            target = current_change['solution'] if current_block_type in ('说明', '补充说明', '核心改进', '修复方案') else current_change['problem']
+                            target_key = 'implementation' if target is current_change['solution'] else 'scope'
+                            exist_text = target.get(target_key, '')
+                            target[target_key] = f'{exist_text}; {bullet_text}' if exist_text else bullet_text
                         continue
                 _close_entry()
                 readme_version_map = {entry['version']: entry for entry in changelog}
@@ -16169,9 +16235,52 @@ if __name__ == '__main__':
                     unique = list(dict.fromkeys(t.lower() for t in tokens))
                     return ', '.join(unique[:5])
 
+                def _git_subjects(hashes):
+                    """一次性批量读取多个提交的标题行与提交日期（单次 git 调用，避免逐条启动子进程）"""
+                    subjects = {}
+                    dates = {}
+                    hash_list = [h for h in hashes if h]
+                    if not hash_list:
+                        return subjects, dates
+                    try:
+                        proc = subprocess.run(
+                            ['git', 'show', '-s', '--date=short', '--format=%H%x1f%h%x1f%ad%x1f%s'] + hash_list,
+                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
+                            cwd=PROJECT_DIR
+                        )
+                        if proc.returncode == 0:
+                            for line in proc.stdout.splitlines():
+                                parts = line.split('\x1f')
+                                if len(parts) < 4:
+                                    continue
+                                full_hash, short_hash = parts[0].strip().lower(), parts[1].strip().lower()
+                                commit_date, subject = parts[2].strip(), parts[3].strip()
+                                for key in (full_hash, short_hash):
+                                    if subject:
+                                        subjects[key] = subject
+                                    if commit_date:
+                                        dates[key] = commit_date
+                    except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
+                        logger.debug(f'[api_changelog] 批量读取提交标题失败: {e}')
+                    return subjects, dates
+
+                def _git_prefixes():
+                    """一次性读取仓库内所有真实提交的 7 位短哈希前缀，用于识别文本里的无效哈希"""
+                    try:
+                        proc = subprocess.run(
+                            ['git', 'rev-list', '--all', '--abbrev=7', '--abbrev-commit'],
+                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
+                            cwd=PROJECT_DIR
+                        )
+                        if proc.returncode == 0:
+                            return {line.strip().lower()[:7] for line in proc.stdout.splitlines() if line.strip()}
+                    except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
+                        logger.debug(f'[api_changelog] 读取仓库真实提交前缀失败: {e}')
+                    return set()
+
                 def _git_show_meta(commit_hash):
                     """读取某次提交的真实改动文件与增删行数，用于填充空的「影响文件」「变更统计」"""
-                    meta_info = {'files': '', 'stats': ''}
+                    meta_info = {'files': '', 'stats': '', 'subject': ''}
                     if not commit_hash:
                         return meta_info
                     try:
@@ -16247,6 +16356,7 @@ if __name__ == '__main__':
                 # 收集所有缺「影响文件」「变更统计」「Commit」的条目，一次性批量查 Git，避免逐个阻塞事件循环
                 _pending_commits = set()
                 _pending_versions = set()
+                _pending_subjects = set()
                 for _entry in changelog:
                     _meta = _entry.get('meta') or {}
                     _ver = _clean_value(_entry.get('version'))
@@ -16260,23 +16370,50 @@ if __name__ == '__main__':
                         _pending_commits.add(_first)
                     if _first and (_is_placeholder(_stats) or _stats.startswith('历史版本')):
                         _pending_commits.add(_first)
+                    if _first and any(_is_placeholder((_ch.get('problem') or {}).get('root_cause'))
+                                      or str((_ch.get('problem') or {}).get('root_cause') or '').startswith('详见')
+                                      for _ch in (_entry.get('changes') or [])):
+                        _pending_subjects.add(_first)
+                    if _first and _is_placeholder(_clean_value(_entry.get('date'))):
+                        _pending_subjects.add(_first)
                 _git_meta_cache = {}
                 _version_commit_cache = {}
                 _head_commit = ''
-                if _pending_commits or _pending_versions:
-                    def _collect_git_data():
-                        return (
-                            {c: _git_show_meta(c) for c in _pending_commits},
-                            {v: _git_lookup_commit(v) for v in _pending_versions},
-                            _git_head_commit()
-                        )
-                    try:
-                        _git_meta_cache, _version_commit_cache, _head_commit = (
-                            await asyncio.get_running_loop().run_in_executor(_blocking_io_executor, _collect_git_data)
-                        )
-                    except Exception as e:  # [HANDLED]
-                        logger.debug(f'[api_changelog] 批量读取 Git 明细失败: {e}')
-                        _git_meta_cache, _version_commit_cache, _head_commit = {}, {}, ''
+                _git_subject_cache = {}
+                _git_date_cache = {}
+                _real_prefixes = set()
+
+                def _collect_git_data():
+                    _subjects, _dates = _git_subjects(_pending_subjects)
+                    return (
+                        {c: _git_show_meta(c) for c in _pending_commits},
+                        {v: _git_lookup_commit(v) for v in _pending_versions},
+                        _git_head_commit(),
+                        _subjects,
+                        _dates,
+                        _git_prefixes()
+                    )
+
+                try:
+                    (
+                        _git_meta_cache, _version_commit_cache, _head_commit,
+                        _git_subject_cache, _git_date_cache, _real_prefixes
+                    ) = await asyncio.get_running_loop().run_in_executor(_blocking_io_executor, _collect_git_data)
+                except Exception as e:  # [HANDLED]
+                    logger.debug(f'[api_changelog] 批量读取 Git 明细失败: {e}')
+                    _git_meta_cache, _version_commit_cache, _head_commit = {}, {}, ''
+                    _git_subject_cache, _git_date_cache, _real_prefixes = {}, {}, set()
+
+                def _filter_real_hashes(text, fallback):
+                    """把文本里不存在的提交哈希替换为该条目的真实提交，避免出现查不到的哈希"""
+                    if not text or not _real_prefixes:
+                        return text
+
+                    def _repl(match):
+                        token = match.group(0).lower()
+                        return match.group(0) if token[:7] in _real_prefixes else (fallback or match.group(0))
+
+                    return re.sub(r'\b[0-9a-fA-F]{7,10}\b', _repl, str(text))
                 if not _head_commit:
                     _head_commit = _git_head_commit()
 
@@ -16284,9 +16421,12 @@ if __name__ == '__main__':
                 for entry in changelog:
                     meta = entry.setdefault('meta', {})
                     entry_version = _clean_value(entry.get('version')) or '未知版本'
-                    entry_date = _clean_value(entry.get('date')) or '未记录日期'
+                    entry_date = _clean_value(entry.get('date'))
                     entry_title = _clean_value(entry.get('title')) or f'{entry_version} 版本更新'
                     meta_commit = _sanitize_commit(meta.get('commit'))
+                    if _real_prefixes and meta_commit:
+                        _real_tokens = [t for t in meta_commit.split(', ') if t[:7] in _real_prefixes]
+                        meta_commit = ', '.join(_real_tokens[:5])
                     if not meta_commit:
                         meta_commit = _commit_lookup.get(entry_version, '')
                     if not meta_commit:
@@ -16296,6 +16436,12 @@ if __name__ == '__main__':
                     meta['commit'] = meta_commit
                     _first_commit = meta_commit.split(',')[0].strip()
                     _git_meta = _git_meta_cache.get(_first_commit) or {}
+                    if not entry_date:
+                        entry_date = _git_date_cache.get(_first_commit.lower(), '')
+                    if not entry_date:
+                        entry_date = '未记录日期'
+                    if _is_placeholder(meta.get('fix_date')):
+                        meta['fix_date'] = entry_date
                     meta_files = _clean_value(meta.get('affected_files'))
                     if _is_placeholder(meta_files) or meta_files.startswith('历史版本'):
                         meta_files = _git_meta.get('files') or ''
@@ -16306,8 +16452,6 @@ if __name__ == '__main__':
                         meta_stats = _git_meta.get('stats') or ''
                     if not meta_stats:
                         meta_stats = f'提交 {_first_commit} 的增删行数（git show --shortstat {_first_commit} 可查看）'
-                    if _is_placeholder(meta.get('fix_date')):
-                        meta['fix_date'] = entry_date
                     if _is_placeholder(meta.get('fix_type')):
                         meta['fix_type'] = '📝版本更新'
                     if _is_placeholder(meta.get('author')):
@@ -16316,6 +16460,8 @@ if __name__ == '__main__':
                         meta['affected_files'] = meta_files
                     if _is_placeholder(meta.get('change_stats')):
                         meta['change_stats'] = meta_stats
+                    if not entry.get('date'):
+                        entry['date'] = entry_date
                     if not entry.get('title'):
                         entry['title'] = entry_title
                     for ch in entry.get('changes') or []:
@@ -16329,10 +16475,21 @@ if __name__ == '__main__':
                             ch['title'] = ch_title
                         problem = ch.setdefault('problem', {})
                         solution = ch.setdefault('solution', {})
+                        _root_text = _clean_value(problem.get('root_cause'))
+                        _commit_subject = (
+                            _git_subject_cache.get(_first_commit.lower())
+                            or _git_meta.get('subject')
+                            or ''
+                        )
+                        if _root_text.startswith('详见') and _commit_subject:
+                            problem['root_cause'] = f'提交 {_first_commit} 的改动说明: {_commit_subject}'
                         if _is_placeholder(problem.get('phenomenon')):
                             problem['phenomenon'] = f'版本{entry_version}（{entry_date}）变更: {ch_title}'
                         if _is_placeholder(problem.get('root_cause')):
-                            problem['root_cause'] = f'详见提交记录 {meta_commit} 及 README.md 版本{entry_version}章节'
+                            if _commit_subject:
+                                problem['root_cause'] = f'提交 {_first_commit} 的改动说明: {_commit_subject}'
+                            else:
+                                problem['root_cause'] = f'详见提交记录 {meta_commit} 及 README.md 版本{entry_version}章节'
                         if _is_placeholder(problem.get('scope')):
                             problem['scope'] = meta_files
                         if _is_placeholder(solution.get('implementation')):
@@ -16346,6 +16503,13 @@ if __name__ == '__main__':
                                 f'✅ 变更统计: {meta_stats}'
                             ]
                         ch['verification'] = verification
+                        for _field in ('phenomenon', 'root_cause', 'scope'):
+                            if problem.get(_field):
+                                problem[_field] = _filter_real_hashes(problem[_field], _first_commit)
+                        for _field in ('implementation', 'reference'):
+                            if solution.get(_field):
+                                solution[_field] = _filter_real_hashes(solution[_field], _first_commit)
+                        ch['verification'] = [_filter_real_hashes(v, _first_commit) for v in ch['verification']]
                         if _is_placeholder(ch.get('id')):
                             ch['id'] = str((entry.get('changes') or []).index(ch) + 1)
                         _field_missing = (

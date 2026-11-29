@@ -753,6 +753,16 @@ echo !VERIFIED_PY_VER! | findstr /c:"Python %PY_TARGET_SERIES%." >nul 2>&1
 if errorlevel 1 exit /b 1
 exit /b 0
 
+:cleanup_stale_python_registry
+:: 清理指向项目内 _python 目录、但该目录已无对应版本 python.exe 的失效注册表项
+:: 这类残留会让 py launcher 解析到不存在的路径，也会让 Python 安装包误判为「已安装」而静默跳过安装
+set "PY_REG_CLEANED=0"
+for /f "delims=" %%k in ('powershell -NoProfile -Command "$root = 'HKCU:\Software\Python\PythonCore'; if (Test-Path $root) { Get-ChildItem $root | ForEach-Object { $ver = $_.PSChildName; $ip = Join-Path $_.PSPath 'InstallPath'; $p = (Get-ItemProperty -Path $ip -ErrorAction SilentlyContinue).'(default)'; if ($p -and $p -like '*_python*') { $exe = Join-Path $p 'python.exe'; $ok = $false; if (Test-Path $exe) { $v = (& $exe --version 2>&1) -join ''; if ($v -match ('Python ' + [regex]::Escape($ver) + '\.')) { $ok = $true } }; if (-not $ok) { Remove-Item $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue; $ver } } } }" 2^>nul') do (
+    call :log     [*] 已清理失效的 Python 注册表项: %%k
+    set "PY_REG_CLEANED=1"
+)
+exit /b 0
+
 :detect_python_env
 call :log [1/6] 检测Python环境...
 
@@ -760,6 +770,16 @@ set "PYTHON_CMD="
 set "CUR_PY_VER="
 
 :: 0) 优先复用上次自动安装到脚本目录的 Python（_python），但必须是 3.9 系列
+if exist "%CD%\_python" if not exist "%CD%\_python\python.exe" (
+    call :log [*] 本地 _python 目录缺少 python.exe（残留空目录），清理后重新安装
+    rd /s /q "%CD%\_python" >nul 2>&1
+    call :cleanup_stale_python_registry
+)
+if exist "%CD%\_python\python.exe" if not exist "%CD%\_python\Lib\encodings\__init__.py" (
+    call :log [*] 本地 _python 缺少标准库（上次安装不完整），清理后重新安装
+    rd /s /q "%CD%\_python" >nul 2>&1
+    call :cleanup_stale_python_registry
+)
 if exist "%CD%\_python\python.exe" (
     call :verify_python39 "%CD%\_python\python.exe"
     if not errorlevel 1 (
@@ -770,6 +790,7 @@ if exist "%CD%\_python\python.exe" (
     ) else (
         call :log [*] 本地 _python 版本非 %PY_TARGET_SERIES%，清理后重新安装
         rd /s /q "%CD%\_python" >nul 2>&1
+        call :cleanup_stale_python_registry
     )
 )
 
@@ -917,8 +938,10 @@ exit /b 1
 
 :try_winget_python
 :: 参数1=版本后缀（如 3.9）；安装成功后设置 PYTHON_CMD 并校验可用性
+:: winget 在部分环境下会长时间无响应，这里用 PowerShell 强制 90 秒超时，超时即杀进程
 set "PYW_VER=%~1"
-winget install Python.Python.%PYW_VER% --accept-package-agreements --accept-source-agreements --silent --disable-interactivity >nul 2>&1
+powershell -NoProfile -Command "$a=@('install','Python.Python.'+$env:PYW_VER,'--accept-package-agreements','--accept-source-agreements','--silent','--disable-interactivity'); $p=Start-Process -FilePath 'winget' -ArgumentList $a -PassThru -WindowStyle Hidden; if(-not $p.WaitForExit(90000)){ try{ $p.Kill() }catch{}; exit 124 }" >nul 2>&1
+if errorlevel 1 call :log     Winget 安装超时或失败，跳过
 set "PYTHON_PATH="
 for /d %%p in ("%LOCALAPPDATA%\Programs\Python\Python!PYW_VER:.=!") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
 for /d %%p in ("C:\Program Files\Python!PYW_VER:.=!") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
@@ -935,7 +958,13 @@ exit /b 0
 :auto_install_python
 call :log     目标Python版本: %PY_TARGET_SERIES% 系列（requirements 依赖仅在此系列有完整 wheel）
 
-call :log     尝试使用 Winget 安装...
+call :install_python_by_nuget
+if defined PYTHON_CMD exit /b 0
+
+call :install_python_by_mirror
+if defined PYTHON_CMD exit /b 0
+
+call :log     镜像安装未成功，尝试使用 Winget 安装...
 where winget >nul 2>&1
 if not errorlevel 1 (
     call :try_winget_python %PY_TARGET_SERIES%
@@ -945,7 +974,7 @@ if not errorlevel 1 (
 call :log     尝试使用 Chocolatey 安装...
 where choco >nul 2>&1
 if not errorlevel 1 (
-    choco install python --version=3.9.13 -y >nul 2>&1
+    powershell -NoProfile -Command "$p=Start-Process -FilePath 'choco' -ArgumentList @('install','python','--version=3.9.13','-y') -PassThru -WindowStyle Hidden; if(-not $p.WaitForExit(90000)){ try{ $p.Kill() }catch{} }" >nul 2>&1
     set "PYTHON_PATH="
     for /d %%p in ("C:\Python39") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
     if defined PYTHON_PATH (
@@ -968,6 +997,54 @@ if not errorlevel 1 (
     )
 )
 
+call :log [ERROR] Python 自动安装失败
+exit /b 1
+
+:install_python_by_nuget
+:: 下载官方 NuGet 包（纯 zip，解压即用，不依赖 Windows Installer 服务）到项目内 _python
+:: 相比 exe 安装包：无需 MSI、不会因残留注册信息跳过组件、自带完整标准库与 venv/pip
+call :get_python_candidates %PY_TARGET_SERIES%
+set "PY_NUGET_VER="
+for %%V in (!PY_VER_CANDIDATES!) do if not defined PY_NUGET_VER set "PY_NUGET_VER=%%V"
+if not defined PY_NUGET_VER exit /b 1
+set "PY_NUPKG=%TEMP%\python_nuget_!PY_NUGET_VER!.nupkg"
+set "PY_UNPACK=%TEMP%\py_unpack_tmp"
+if not exist "!PY_NUPKG!" (
+    call :log     正在下载 Python !PY_NUGET_VER! 官方包（约 15MB），控制台将显示下载进度...
+    curl.exe -fL --progress-bar -o "!PY_NUPKG!" "https://www.nuget.org/api/v2/package/python/!PY_NUGET_VER!"
+    echo.
+)
+set "PY_DL_SIZE=0"
+if exist "!PY_NUPKG!" for %%A in ("!PY_NUPKG!") do set "PY_DL_SIZE=%%~zA"
+if !PY_DL_SIZE! LSS 10485760 (
+    call :log [WARNING] 官方包下载异常（!PY_DL_SIZE! 字节），跳过该方案
+    del "!PY_NUPKG!" >nul 2>&1
+    exit /b 1
+)
+call :log     正在解压安装文件（控制台显示解压进度）...
+rd /s /q "!PY_UNPACK!" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip='!PY_NUPKG!'; $dir=$env:TEMP+'\py_unpack_tmp'; if(Test-Path $dir){ Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }; $z=[IO.Compression.ZipFile]::OpenRead($zip); $list=@($z.Entries | Where-Object { $_.FullName -like 'tools/*' }); $n=$list.Count; $i=0; $cr=[char]13; foreach($e in $list){ $i++; $t=Join-Path $dir $e.FullName.Substring(6); if($e.FullName.EndsWith('/')){ New-Item -ItemType Directory -Path $t -Force | Out-Null } else { $d=[IO.Path]::GetDirectoryName($t); if($d){ New-Item -ItemType Directory -Path $d -Force | Out-Null }; [IO.Compression.ZipFileExtensions]::ExtractToFile($e,$t,$true) }; $pc=[int](($i*100)/$n); $f=[int]($pc*40/100); Write-Host ($cr+('['+('#'*$f).PadRight(40,'.')+'] '+$pc+'%%  已解压 '+$i+'/'+$n+' 个文件')) -NoNewline }; $z.Dispose(); Write-Host ($cr+('[########################################] 100%%  解压完成                        '))"
+rd /s /q "%CD%\_python" >nul 2>&1
+mkdir "%CD%\_python" >nul 2>&1
+xcopy "!PY_UNPACK!" "%CD%\_python\" /E /I /Y /Q >nul 2>&1
+rd /s /q "!PY_UNPACK!" >nul 2>&1
+if not exist "%CD%\_python\python.exe" exit /b 1
+if not exist "%CD%\_python\Lib\encodings\__init__.py" (
+    call :log [WARNING] 解压结果缺少标准库
+    exit /b 1
+)
+call :verify_python39 "%CD%\_python\python.exe"
+if errorlevel 1 exit /b 1
+set "PYTHON_CMD=%CD%\_python\python.exe"
+set "PATH=%CD%\_python;!PATH!"
+call :log [*] Python 已安装到本地目录: %CD%\_python
+del "!PY_NUPKG!" >nul 2>&1
+setx PYTHON_CMD "%CD%\_python\python.exe" >nul 2>&1
+call :log     已持久化PYTHON_CMD到系统环境变量
+exit /b 0
+
+:install_python_by_mirror
+:: 轮询镜像源下载并静默安装 Python 到项目内 _python，成功则设置 PYTHON_CMD 并返回 0
 call :log     轮询最快Python镜像源并下载...
 :: 只取 3.9 系列的候选版本，并校验安装包真实存在（HTTP 200）后再下载
 call :get_python_candidates %PY_TARGET_SERIES%
@@ -1011,37 +1088,93 @@ for /L %%i in (0,1,2) do (
     )
 )
 call :log     使用最快镜像下载Python...
-if not exist "%TEMP%\python_installer.exe" (
-    curl.exe -fL -o "%TEMP%\python_installer.exe" "!PY_BEST_URL!" 2>nul
+:: 安装包按版本命名，避免复用上次残留的其他版本安装包（否则会因「已安装」判断而静默跳过安装）
+set "PY_INSTALLER=%TEMP%\python_installer_%PYTHON_VERSION%.exe"
+del "%TEMP%\python_installer.exe" >nul 2>&1
+if not exist "!PY_INSTALLER!" (
+    call :log     正在下载安装包（约 28MB），控制台将显示下载进度...
+    curl.exe -fL --progress-bar -o "!PY_INSTALLER!" "!PY_BEST_URL!"
+    echo.
 )
 
 :: 校验安装包大小（正常 > 10MB），避免 404 错误页被误当作安装包
 set "PY_DL_SIZE=0"
-if exist "%TEMP%\python_installer.exe" for %%A in ("%TEMP%\python_installer.exe") do set "PY_DL_SIZE=%%~zA"
+if exist "!PY_INSTALLER!" for %%A in ("!PY_INSTALLER!") do set "PY_DL_SIZE=%%~zA"
 if !PY_DL_SIZE! LSS 10485760 (
     call :log [WARNING] 下载文件异常（!PY_DL_SIZE! 字节），改用官方源重试...
-    del "%TEMP%\python_installer.exe" 2>nul
-    curl.exe -fL -o "%TEMP%\python_installer.exe" "https://www.python.org/ftp/python/!PYTHON_VERSION!/python-!PYTHON_VERSION!-amd64.exe" 2>nul
+    del "!PY_INSTALLER!" >nul 2>&1
+    curl.exe -fL --progress-bar -o "!PY_INSTALLER!" "https://www.python.org/ftp/python/!PYTHON_VERSION!/python-!PYTHON_VERSION!-amd64.exe"
+    echo.
     set "PY_DL_SIZE=0"
-    if exist "%TEMP%\python_installer.exe" for %%A in ("%TEMP%\python_installer.exe") do set "PY_DL_SIZE=%%~zA"
+    if exist "!PY_INSTALLER!" for %%A in ("!PY_INSTALLER!") do set "PY_DL_SIZE=%%~zA"
 )
 
-if exist "%TEMP%\python_installer.exe" if !PY_DL_SIZE! GEQ 10485760 (
-    if not exist "%CD%\_python" mkdir "%CD%\_python"
-    "%TEMP%\python_installer.exe" /quiet InstallAllUsers=0 PrependPath=0 Include_pip=1 TargetDir="%CD%\_python"
-    if exist "%CD%\_python\python.exe" (
-        set "PYTHON_CMD=%CD%\_python\python.exe"
-        set "PATH=%CD%\_python;!PATH!"
-        call :log [*] Python 已安装到本地目录: %CD%\_python
-        del "%TEMP%\python_installer.exe" 2>nul
-        setx PYTHON_CMD "%CD%\_python\python.exe" >nul 2>&1
-        call :log     已持久化PYTHON_CMD到系统环境变量
-        exit /b 0
+if exist "!PY_INSTALLER!" if !PY_DL_SIZE! GEQ 10485760 (
+    call :install_python_from_installer "!PY_INSTALLER!"
+    if not errorlevel 1 exit /b 0
+    call :log [WARNING] 安装后校验失败（目标为 Python %PY_TARGET_SERIES% 系列），清理残留后重试一次...
+    rd /s /q "%CD%\_python" >nul 2>&1
+    call :cleanup_stale_python_registry
+    call :install_python_from_installer "!PY_INSTALLER!"
+    if not errorlevel 1 exit /b 0
+    del "!PY_INSTALLER!" >nul 2>&1
+)
+
+exit /b 1
+
+:install_python_from_installer
+:: 参数1=安装包路径；静默安装到项目内 _python 并校验为 Python 3.9 系列，成功返回 0
+set "PYI_FILE=%~1"
+call :cleanup_stale_python_install "%PYI_FILE%"
+rd /s /q "%CD%\_python" >nul 2>&1
+if not exist "%CD%\_python" mkdir "%CD%\_python"
+call :log     正在静默安装 Python !PYTHON_VERSION! 到 %CD%\_python （控制台显示安装进度）...
+call :show_install_progress "%PYI_FILE%"
+set "PY_WAIT=0"
+:install_python_wait
+if exist "%CD%\_python\python.exe" goto install_python_verify
+set /a PY_WAIT+=1
+if !PY_WAIT! geq 60 goto install_python_verify
+ping -n 2 127.0.0.1 >nul 2>&1
+goto install_python_wait
+:install_python_verify
+call :verify_python39 "%CD%\_python\python.exe"
+if errorlevel 1 exit /b 1
+if not exist "%CD%\_python\Lib\encodings\__init__.py" (
+    call :log [WARNING] 安装结果缺少标准库（残留注册信息导致组件被跳过安装）
+    exit /b 1
+)
+set "PYTHON_CMD=%CD%\_python\python.exe"
+set "PATH=%CD%\_python;!PATH!"
+call :log [*] Python 已安装到本地目录: %CD%\_python
+del "%PYI_FILE%" >nul 2>&1
+setx PYTHON_CMD "%CD%\_python\python.exe" >nul 2>&1
+call :log     已持久化PYTHON_CMD到系统环境变量
+exit /b 0
+
+:cleanup_stale_python_install
+:: 参数1=安装包路径；清理残留的 Python 安装注册信息
+:: 组件 MSI 仍注册但文件已被删除时，安装包会把组件误判为「已安装」而跳过，
+:: 结果装出缺少标准库的残缺 Python（旧版 3.15 残留还会触发 Downgrade 判定）
+set "PYI_FILE=%~1"
+set "PY_STALE_CODES=%TEMP%\py_stale_codes.txt"
+del "%PY_STALE_CODES%" >nul 2>&1
+call :log     检查是否存在残留的 Python 安装记录...
+powershell -NoProfile -Command "$roots=@('HKCU:\Software\Python\PythonCore','HKLM:\Software\Python\PythonCore','HKLM:\Software\WOW6432Node\Python\PythonCore'); $healthy=@{}; foreach($r in $roots){ Get-ChildItem $r -ErrorAction SilentlyContinue | ForEach-Object { $vv=$_.PSChildName; $p=(Get-ItemProperty (Join-Path $_.PSPath 'InstallPath') -ErrorAction SilentlyContinue).'(default)'; if($p){ $exe=Join-Path $p 'python.exe'; if((Test-Path $exe) -and (Test-Path (Join-Path $p 'Lib\encodings\__init__.py'))){ $healthy[$vv]=$true } } } }; foreach($r in $roots){ Get-ChildItem $r -ErrorAction SilentlyContinue | ForEach-Object { if(-not $healthy.ContainsKey($_.PSChildName)){ Remove-Item $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue; Write-Output ('DELCORE '+$_.PSChildName) } } }; foreach($k in @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')){ Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $pr=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; $n=$pr.DisplayName; if($n -match 'Python (3\.[0-9]+)'){ $m=$Matches[1]; $loc=$pr.InstallLocation; $locOk=$false; if($loc){ if(Test-Path $loc){ $locOk=$true } }; if((-not $healthy.ContainsKey($m)) -and (-not $locOk)){ Write-Output ('DEL '+$_.PSChildName+' '+$n); Remove-Item $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue } } } }" > "%PY_STALE_CODES%" 2>nul
+if exist "%PY_STALE_CODES%" (
+    for %%A in ("%PY_STALE_CODES%") do if %%~zA GTR 0 (
+        for /f "delims=" %%c in ('type "%PY_STALE_CODES%"') do call :log     [*] 清理残留: %%c
+        call :log     [*] 残留安装记录已清理，改为全新安装
     )
 )
+del "%PY_STALE_CODES%" >nul 2>&1
+exit /b 0
 
-call :log [ERROR] Python 自动安装失败
-exit /b 1
+:show_install_progress
+:: 参数1=安装包路径；后台静默安装并在控制台实时刷新进度条（依据 _python 目录已写入体积估算）
+set "PYI_FILE=%~1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$exe='%PYI_FILE%'; $dir='%CD%\_python'; if(-not (Test-Path $exe)){ Write-Host ('[ERROR] 安装包不存在: '+$exe); exit 2 }; $a=@('/quiet','InstallAllUsers=0','PrependPath=0','Include_pip=1',('TargetDir='+$dir)); $p=Start-Process -FilePath $exe -ArgumentList $a -PassThru; $total=42000000; $sw=[Diagnostics.Stopwatch]::StartNew(); $cr=[char]13; while(-not $p.HasExited){ $b=0; if(Test-Path $dir){ $s=(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; if($s){ $b=[double]$s } }; $pc=[int][math]::Min(95,($b/$total)*100); $f=[int]($pc*40/100); $bar=('#'*$f).PadRight(40,'.'); Write-Host ($cr + ('['+$bar+'] '+$pc+'%%  '+[math]::Round($b/1MB,1)+'MB  '+[int]$sw.Elapsed.TotalSeconds+'s')) -NoNewline; Start-Sleep -Milliseconds 500; $p.Refresh() }; $b2=0; if(Test-Path $dir){ $s2=(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum; if($s2){ $b2=[double]$s2 } }; Write-Host ($cr + ('['+('#'*40)+'] 100%%  '+[math]::Round($b2/1MB,1)+'MB  安装进程已退出      ')); exit 0"
+exit /b 0
 
 :detect_node_env
 call :log [2/6] 检测Node.js环境...
