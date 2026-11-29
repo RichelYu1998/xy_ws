@@ -2552,6 +2552,14 @@ _PRODUCT_BRAND_UNKNOWN = '其他'
 # 品类判定顺序：先具体后笼统，避免「联想拯救者平板」被判成笔记本
 _CATEGORY_MATCH_ORDER = ('watch', 'tablet', 'laptop', 'smart')
 
+# 明确属于手机的强标识（含品牌+型号，避免「华为Pocket 2」被 Pocket 相机关键词抢走）
+_CATEGORY_STRONG_PHONE_KEYWORDS = ('华为pocket', 'huawei pocket')
+
+# 规格词位置标记：容量 / 电池 / 颜色 / 成色版本，用于区分「主商品名」与「成色备注」
+_CATEGORY_SPEC_MARKERS = (
+    '成色', '国行', '港版', '美版', '日版', '外版', '有锁', '无锁', '靓机', '准新',
+)
+
 _FOLDER_DEFAULT_SPEC_KEYWORDS = (
     '电池', '成色', '外观', '边框', '屏幕', '屏新', '后盖', '换过', '原装', '无拆',
     '拆修', '保修', '激活', '充电', '循环', '全套', '国行', '港版', '美版', '日版',
@@ -2571,6 +2579,7 @@ _FOLDER_DEFAULT_PHONE_KEYWORDS = (
     'iphone', '苹果', '华为', '荣耀', '小米', '红米', 'oppo', 'vivo', 'iqoo', '一加',
     '三星', 'realme', '真我', '魅族', '努比亚', '中兴', '摩托罗拉', '诺基亚', '手机',
     'promax', 'pro', 'plus', 'xsmax', 'xs', 'xr',
+    'mate', 'nova', 'pura', '畅享', 'magic', 'honor', 'redmi', 'reno', 'fold',
 )
 
 # 非手机品类：命中即不算手机（优先级高于「手机品牌」，如「iPhone 17 Pro Max 原装手机壳」）
@@ -3028,23 +3037,64 @@ _CATEGORY_KEY_TO_NAME = {
 }
 
 
+def _category_spec_marker_pos(text: str, rules: dict) -> int:
+    """返回描述里第一个规格词的位置：容量 / 电池 / 颜色 / 成色版本，未命中返回 -1"""
+    source = str(text or '')
+    lower = source.lower()
+    positions = []
+    for pattern in (_FOLDER_CAPACITY_RE, _FOLDER_BATTERY_RE):
+        match = re.search(pattern, source, re.IGNORECASE)
+        if match:
+            positions.append(match.start())
+    for word in rules.get('color', ()) + _CATEGORY_SPEC_MARKERS:
+        pos = lower.find(word)
+        if pos >= 0:
+            positions.append(pos)
+    return min(positions) if positions else -1
+
+
+def _category_is_smart(source: str, lower: str, rules: dict) -> bool:
+    """智能设备关键词是否作为「主商品名」出现：必须早于第一个规格词
+
+    出现在容量 / 电池 / 成色之后的配件词多为手机成色备注
+    （如「换过第三方镜头」「有原装充电器」），不能据此把手机判成「其他」。
+    """
+    hits = [lower.find(kw) for kw in rules.get('smart', ()) if kw in lower]
+    if not hits:
+        return False
+    marker = _category_spec_marker_pos(source, rules)
+    return marker < 0 or min(hits) < marker
+
+
 def _product_category(text: str, rules: Optional[dict] = None, model: str = '') -> str:
     """把商品描述判定成四个大类之一：手机 / 笔记本 / 平板 / 手表，其余归「其他」
 
     判定顺序：手表 → 平板 → 笔记本 → 其他 → 手机（先具体后笼统，
-    避免「联想拯救者平板」被判成笔记本、「iPhone 原装手机壳」被判成手机）
+    避免「联想拯救者平板」被判成笔记本、「iPhone 原装手机壳」被判成手机）；
+    其他类关键词只在作为主商品名时生效，成色备注里的配件词不改变品类；
+    容量与电池同时出现按手机处理（覆盖品牌写错或未写品牌的情况）。
     """
-    lower = str(text or '').lower()
+    source = str(text or '')
+    lower = source.lower()
     rules = rules or _folder_rules()
+    if any(kw in lower for kw in _CATEGORY_STRONG_PHONE_KEYWORDS):
+        return _PRODUCT_CATEGORY_PHONE
     for key in _CATEGORY_MATCH_ORDER:
+        if key == 'smart':
+            continue
         if any(kw in lower for kw in rules.get(key, ())):
             return _CATEGORY_KEY_TO_NAME[key]
+    if _category_is_smart(source, lower, rules):
+        return _PRODUCT_CATEGORY_SMART
+    if re.search(_FOLDER_CAPACITY_RE, source, re.IGNORECASE) \
+            and re.search(_FOLDER_BATTERY_RE, source):
+        return _PRODUCT_CATEGORY_PHONE
     if any(kw in lower for kw in rules['phone']):
         return _PRODUCT_CATEGORY_PHONE
     if not model:
-        model = _pretty_model(_folder_model(text, rules))
+        model = _pretty_model(_folder_model(source, rules))
     if model and re.match(_FOLDER_BARE_APPLE_RE, str(model).strip(), re.IGNORECASE) \
-            and re.search(_FOLDER_BATTERY_RE, str(text or '')):
+            and re.search(_FOLDER_BATTERY_RE, source):
         return _PRODUCT_CATEGORY_PHONE
     return _PRODUCT_CATEGORY_SMART
 
