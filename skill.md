@@ -62,7 +62,7 @@
 ## 💻 环境要求
 
 ### 基础环境
-- **Python**: 3.6+（语法基线：3.6 以下 f-string/async 等语法不可用，3.6 以上逐步启用新特性；运行基线 3.9+：fastapi>=0.115 / pandas>=2.0 / pydantic>=2.7 均要求 ≥3.9；推荐 3.10+，兼容至 3.14）
+- **Python**: 3.6+（语法基线：3.6 以下 f-string/async 等语法不可用，3.6 以上逐步启用新特性；运行基线 3.9+：fastapi>=0.115 / pandas>=2.0 / pydantic>=2.7 均要求 ≥3.9）；**一键脚本 [run.bat](run.bat) 锁定 3.9 系列**（`PY_TARGET_SERIES=3.9`，四路探测只接受 3.9，规避 3.10+ 上 `pandas<2.4` / `cryptography<44` 无预编译 wheel 导致依赖安装失败）；手动安装时推荐同样使用 3.9
 - **pip**: 23.0+ (安装依赖前会自动升级)
 - **操作系统**: Windows 10/11, Linux (Ubuntu 20.04+), macOS 10.15+
 
@@ -89,6 +89,8 @@ pip install -r requirements.txt
 # 安装 Playwright 浏览器（仅当 tools/playwright 内置浏览器缺失时执行）
 playwright install chromium
 ```
+
+> **内置驱动说明（零下载）**: 项目已自带 [tools/playwright/windows](tools/playwright/windows) 驱动（`chromium-1169` = Chrome 136.0.7103.25 + `winldd-1007` 依赖校验工具）。[run.bat](run.bat) 启动时优先探测该目录，命中即设置 `PLAYWRIGHT_BROWSERS_PATH`、跳过下载；Windows 上还会校验 `winldd-*/PrintDeps.exe` 是否存在（缺失会明确提示下载 `winldd-win64.zip`），避免浏览器启动时报 `PrintDeps.exe` 缺失
 
 ### Node.js 环境（内网穿透工具依赖，Playwright 不需要）
 - **Node.js**: 18+（仅用于 hostc / cloudflared 的 npm 安装与升级）
@@ -609,17 +611,24 @@ chcp 65001 > nul 2>&1
 cd /d "%~dp0"
 set PYTHONIOENCODING=utf-8
 
-:: 版本自动读取
+:: 版本自动读取（取 README 首条 ### vX.X.X，与 run.sh 单一规则统一）
 set "VERSION=0.0.0"
-for /f "delims=" %%i in ('py -c "import re; m=re.search(r'###\s+v([\d.]+)', open('README.md', encoding='utf-8').read()); print(m.group(1) if m else '0.0.0')" 2^>nul') do set "VERSION=%%i"
+if exist "README.md" (
+    for /f "delims=" %%L in ('type README.md ^| findstr /r /c:"^### v[0-9]"') do (
+        for /f "tokens=2 delims=v " %%v in ("%%L") do (
+            if "!VERSION!"=="0.0.0" set "VERSION=%%v"
+        )
+    )
+)
 
-:: 统一日志函数（毫秒级时间戳）
+:: 统一日志函数（毫秒级时间戳，PowerShell Get-Date 优先、wmic 兜底）
 :ms_timestamp
 set "TIMESTAMP="
-if defined _TS_PYTHON (
-    for /f "delims=" %%t in ('"!_TS_PYTHON!" -c "from datetime import datetime; d=datetime.now(); print(d.strftime(\"%%Y-%%m-%%d %%H:%%M:%%S.\")+f\"{d.microsecond//1000:03d}\")" 2^>nul') do set "TIMESTAMP=%%t"
+for /f "delims=" %%t in ('powershell -NoProfile -Command "Get-Date -Format \"yyyy-MM-dd HH:mm:ss.fff\"" 2^>nul') do set "TIMESTAMP=%%t"
+if not defined TIMESTAMP (
+    for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value 2^>nul') do set "datetime=%%I"
+    if defined datetime set "TIMESTAMP=%datetime:~0,4%-%datetime:~4,2%-%datetime:~6,2% %datetime:~8,2%:%datetime:~10,2%:%datetime:~12,2%.%datetime:~15,3%"
 )
-if not defined TIMESTAMP set "TIMESTAMP=%date% %time: =0%"
 exit /b
 
 :log
@@ -708,7 +717,7 @@ pre_launch() {
 
 | 顺序 | 目标 | Windows (run.bat) | Linux/macOS (run.sh) |
 |------|------|-------------------|----------------------|
-| 1 | Playwright驱动node进程 | `wmic` 查命令行含playwright的node.exe → `taskkill /PID` | `pkill -9 -f "playwright"` |
+| 1 | Playwright驱动node进程 | PowerShell `Get-CimInstance Win32_Process` 查命令行含playwright的node.exe → `taskkill /PID`（Win11 已移除 wmic，全面改用 PowerShell） | `pkill -9 -f "playwright"` |
 | 2 | hostc隧道进程 | `taskkill /F /IM hostc.exe` | `pkill -9 -f "hostc"` |
 | 3 | python主进程 | `taskkill /F /IM python.exe` | `pkill -9 -f "python.*main.py"` |
 | 4 | 所有剩余node进程（兜底） | `taskkill /F /IM node.exe` | `pkill -9 node` |
@@ -6186,7 +6195,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.140  
+**文档版本**: v5.0.9.141  
 **最后更新**: 2026-11-29  
 **下次审查**: 2026-12-29  
 **维护者**: 小旭数码开发团队
@@ -6194,6 +6203,90 @@ def _check_layout(metrics, scope, failures):
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.141 (2026-11-29) - 🔴 **run.bat 启动链自愈加固：Python 3.9 系列锁定（依赖 wheel 可用性保障）+ Playwright 驱动零下载自检（dist-info 读版本 + `tools/playwright/windows` 探测 + winldd `PrintDeps.exe` 校验）+ 进程查杀 `wmic` → PowerShell `Get-CimInstance`（Win11 已移除 wmic），双击 run.bat 从启动到服务运行全程零报错、零手动干预** - ① [run.bat](run.bat) 新增 `PY_TARGET_SERIES=3.9` 与 `verify_python_cmd` / `verify_python39`：优先复用 `_python`（非 3.9 自动清理重装）→ `py -3.9` launcher → PATH `python`（排除 WindowsApps 应用商店存根）→ 常见安装目录，四路探测均只接受 3.9 系列，杜绝 3.10+ 上 `pandas<2.4` / `cryptography<44` 无 wheel 导致的依赖安装失败；② Playwright 版本号改为直接读 `.venv\Lib\site-packages\playwright-*.dist-info` 目录名（`_python` 兜底），不再依赖 `python -c`（此时尚未进入 venv，python 命令不可用）；③ `:probe_browsers_dir` 新增 `winldd-*\PrintDeps.exe` 校验，置 `PW_HAS_WINLDD` 标志：仅找到 `chromium-*` 还不够，Windows 上 Playwright 启动前必须由 winldd 做依赖校验，缺失时明确提示下载 `winldd-win64.zip` 并 `exit /b 1`；④ 驱动探测优先 `tools\playwright\windows`（项目自带、换机即用），依次回落 `playwright-browsers` / `%LOCALAPPDATA%\ms-playwright` / `%USERPROFILE%\AppData%\Local\ms-playwright`；⑤ 进程查杀由 `wmic process where ...` 全面改为 PowerShell `Get-CimInstance Win32_Process` 按 `Name` + `CommandLine` 匹配（`python.exe` / `node.exe` / `cloudflared.exe`），规避 Win11 默认移除 wmic 的兼容性故障；⑥ `:ms_timestamp` 改用 PowerShell `Get-Date -Format` 优先、`wmic os get localdatetime` 兜底，消除日期取空的隐患；⑦ 将嵌套 `if (...)` 结构改为 `goto` 线性结构、日志文本去掉半角括号，规避批处理把括号误判为块分隔符导致脚本静默终止；⑧ hostc 启动由 `start /b cmd /c "..."` 改为 `start "" /b "..."`，修正引号嵌套；⑨ [test/code_style_check.py](test/code_style_check.py) `PY_EXCLUDE_DIRS` 增加 `_python`（本地 Python 3.9 安装目录含 2488 个 .py，纳入扫描会因第三方代码语法报错导致规范闸门崩溃，扫描面回落到 14 个受检文件）；⑩ [.gitignore](.gitignore) 新增 `_python/` 规则（run.bat 自动安装的本地 Python 3.9，体积大且含平台二进制，绝不入库）；⑪ run.bat / run.sh 版本读取逻辑保持统一（均取 README 首条 `### vX.X.X`），本次仅文档同步版本号，不改动两脚本的版本提取代码
+
+#### 更新内容: run.bat 启动链从「能跑」升级为「换机即用、全程自愈、零手动」
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| Python 版本 | 任意版本，3.10+ 装依赖常因无 wheel 失败 | 锁定 3.9 系列（`_python` / `py -3.9` / PATH / 常见目录四路探测） |
+| Playwright 版本号 | `python -c` 读，未进 venv 时报 `unknown` | 直读 `playwright-*.dist-info` 目录名，`_python` 兜底 |
+| 浏览器驱动 | 只找 `chromium-*` 就算通过 | 追加 winldd `PrintDeps.exe` 校验，缺失明确报错并退出 |
+| 进程查杀 | `wmic process where`（Win11 已移除） | PowerShell `Get-CimInstance Win32_Process` 按名 + 命令行匹配 |
+| 脚本结构 | 嵌套 `if (...)` 含半角括号，易解析中断 | `goto` 线性结构，日志去半角括号 |
+| 规范闸门 | 误扫 `_python` 第三方代码，语法报错崩溃 | `PY_EXCLUDE_DIRS` 排除 `_python`，扫描 14 个受检文件 |
+
+**修复日期**: 2026-11-29
+**修复类型**: 🚀 功能增强 + 🐛 缺陷修复 + 📝 文档更新
+**影响文件**: [run.bat](run.bat), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx), [test/code_style_check.py](test/code_style_check.py), [.gitignore](.gitignore)
+**Commit**: 644ce978
+**变更统计**: +272行 -86行
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🚀 Python 3.9 系列锁定与四路探测 (🚀功能增强)
+
+**问题描述**:
+- **现象**: 在新版本 Python（3.10+）上 `pip install -r requirements.txt` 常因 `pandas<2.4` / `cryptography<44` 无可用 wheel 而失败，启动直接卡在依赖安装
+- **根因**: 脚本未约束 Python 版本，直接采用系统里最新的 Python；而依赖清单的版本上限只对 3.9 系列有完整预编译 wheel
+- **影响范围**: [run.bat](run.bat) `:detect_python_env`
+
+**修复方案**:
+- **技术实现**: 新增 `PY_TARGET_SERIES=3.9` 常量与 `verify_python_cmd`（跑 `--version` 排除应用商店存根）/ `verify_python39`（校验 3.9 前缀）；探测顺序为 `_python` 复用（非 3.9 自动清理重装）→ `py -3.9` → PATH `python`（跳过 WindowsApps）→ `C:\Python3*` / `Program Files` / `LOCALAPPDATA` 常见目录，全部只接受 3.9
+- **参考位置**: [run.bat](run.bat) 的 `:detect_python_env` / `:verify_python39`
+
+**测试验证**:
+- ✅ `_python\python.exe --version` 返回 `Python 3.9.13`，被 `:verify_python39` 接受并复用
+- ✅ `pip 26.0.1` 可用，`requirements.txt` 依赖全部安装成功
+
+##### 2. 🚀 Playwright 驱动零下载自检（版本号 + winldd 校验） (🚀功能增强)
+
+**问题描述**:
+- **现象**: 启动日志 Playwright 版本显示 `vunknown`；驱动目录找到了但浏览器启动仍报 `PrintDeps.exe` 缺失
+- **根因**: 版本号用 `python -c` 读取，此时尚未进入 venv 命令不可用；驱动探测只看 `chromium-*`，漏了 Windows 必需的 winldd 依赖校验工具
+- **影响范围**: [run.bat](run.bat) `:check_and_fix_playwright` / `:probe_browsers_dir`
+
+**修复方案**:
+- **技术实现**: 版本号直读 `.venv\Lib\site-packages\playwright-*.dist-info` 目录名（`_python` 兜底）；`probe_browsers_dir` 在找到 `chromium-*/chrome-win/chrome.exe` 后追加 `winldd-*\PrintDeps.exe` 校验，置 `PW_HAS_WINLDD`，缺失即提示下载并 `exit /b 1`；探测优先项目自带 `tools\playwright\windows`
+- **参考位置**: [run.bat](run.bat) 的 `:check_and_fix_playwright` / `:probe_browsers_dir` / `:detect_playwright_browsers_path`
+
+**测试验证**:
+- ✅ 探测返回 `PW_FOUND_PATH=tools\playwright\windows`、`PW_HAS_WINLDD=1`、版本号 `1.52.0`
+- ✅ `chromium-1169`（Chrome 136.0.7103.25）真实启动浏览器验证通过
+
+##### 3. 🐛 进程查杀 wmic → PowerShell 兼容 Win11 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: Win11 上 `wmic process where ...` 报「不是内部或外部命令」，残留进程清理失效导致端口被占
+- **根因**: Win11 默认移除了 wmic（Web-Based Enterprise Management 命令行工具）
+- **影响范围**: [run.bat](run.bat) 的 python.exe / node.exe / cloudflared.exe 查杀与 `:ms_timestamp`
+
+**修复方案**:
+- **技术实现**: 统一改为 PowerShell `Get-CimInstance Win32_Process`，按 `Name` + `CommandLine -like` 匹配 PID 后 `taskkill /F /PID`；时间戳改 `Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"` 优先、wmic 兜底
+- **参考位置**: [run.bat](run.bat) 各 `KILL_PS_NAME` / `KILL_PS_CMD` 块与 `:ms_timestamp`
+
+**测试验证**:
+- ✅ PowerShell 查杀链在本机正常返回 PID 并终止，无「不是内部或外部命令」
+- ✅ 时间戳毫秒精度正常，日志无空时间
+
+##### 4. 🐛 批处理括号解析中断根除 + 规范闸门排除 _python (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: run.bat 在 Playwright 检测后静默终止；`code_style_check.py` 扫描 `_python` 第三方代码时 `SyntaxError` 崩溃退出码 1
+- **根因**: `call :log ... (Playwright v!VER!)` 的半角括号在嵌套 `if (...)` 块内被误判为块分隔符；规范闸门把本地 Python 安装目录的 2488 个 .py 也纳入扫描
+- **影响范围**: [run.bat](run.bat) 结构、[test/code_style_check.py](test/code_style_check.py) 扫描面
+
+**修复方案**:
+- **技术实现**: 嵌套 `if (...)` 改 `goto` 线性结构、日志去半角括号；`PY_EXCLUDE_DIRS` 增加 `_python`，扫描面回落 14 个受检文件；`.gitignore` 补 `_python/`
+- **参考位置**: [test/code_style_check.py](test/code_style_check.py) 的 `PY_EXCLUDE_DIRS`，[.gitignore](.gitignore)
+
+**测试验证**:
+- ✅ `.venv\Scripts\python.exe test\code_style_check.py` ALI-001~016 全绿，总计问题 0，退出码 0
+- ✅ 扫描范围 `Python 14 个文件 + JavaScript 1 个文件`
+
+---
 
 ### v5.0.9.140 (2026-11-29) - 🔴 **手机品类判定三层修复 + changelog 零空项收口：无品牌前缀的子型号（`mate80` / `pura70` / `nova12` / `magic7` / `redmi k80`）不再掉进「其他」；成色备注里的配件词（`边框和镜头有掉漆`）不再一票否决；容量 + 电池同时出现直接判手机（覆盖品牌拼错 / 未写）；全量 864 条去重描述复检 17 条由「其他」纠正为「手机」、0 条反向误判；v5.0.9.137 空 `changes` 补齐 3 条真实变更项，changelog API 483 个版本空 `changes` 归零** - ① [main.py](main.py) `_FOLDER_DEFAULT_PHONE_KEYWORDS` 补子型号关键词 `mate` / `nova` / `pura` / `畅享` / `magic` / `honor` / `redmi` / `reno` / `fold`，新增 `_CATEGORY_STRONG_PHONE_KEYWORDS`（`华为pocket` / `huawei pocket`）品牌 + 型号强标识最先判；② 新增 `_category_spec_marker_pos()` 定位首个规格词（容量 / 电池 / 颜色 / 成色），`_category_is_smart()` 规定「其他」类关键词必须早于首个规格词才算主商品名，`iPhone 16 国行256G 电池89% 边框和镜头有掉漆` 由「其他」改判「手机」；③ 容量正则 + 电池正则同时命中直接判手机，覆盖 `VIVIO Y200i 8+256G白色 电池95%` 这类品牌拼错 / 未写场景；④ 全量 864 条去重描述复检：手机 701 / 平板 88 / 笔记本 23 / 手表 18 / 其他 34，剩余 34 条逐条核对均为耳机 / 音箱 / 充电器 / 手机壳 / 相机 / 显卡等真非手机；⑤ [README.md](README.md) / [skill.md](skill.md) 的 `PY-CORE-017` 最后更新改 2026-11-29、适用范围补 `_category_spec_marker_pos` / `_category_is_smart`，误判示例表新增「子型号无品牌前缀 / 成色备注含配件词 / 品牌写错但规格完整」3 行，落地清单新增 2 条；⑥ v5.0.9.137 补齐 3 条 `#####` 变更项（设备矩阵扩档 / 10 秒性能预算 / 范式同步），changelog API 空 `changes` 由 1 归 0；⑦ `PY-CORE-011` 反面案例 4 的示例代码去掉占位 commit 值写法，改为哈希校验反例，文档内不再出现占位字段值；⑧ `.venv/bin/python3 test/code_style_check.py` 0 违规退出码 0，`main.py` 编译通过，`cmp README.md skill.md` 无差异，[skill.docx](skill.docx) 由 [skill.md](skill.md) 重新生成
 
