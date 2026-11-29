@@ -4,7 +4,8 @@ import sys
 import urllib.request
 
 sys.stdout.reconfigure(encoding='utf-8')
-d = json.loads(urllib.request.urlopen('http://127.0.0.1:8899/api/changelog', timeout=180).read().decode('utf-8'))
+PORT = sys.argv[1] if len(sys.argv) > 1 else '8899'
+d = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/changelog', timeout=180).read().decode('utf-8'))
 lst = d.get('changelog', [])
 SYN = ('详见提交记录', '详见commit', '未记录日期')
 print('版本数:', len(lst))

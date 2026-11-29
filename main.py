@@ -5597,6 +5597,30 @@ def _get_allowed_origins():
     return origins
 
 _blocking_io_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix='blocking_io')
+_CHANGELOG_CACHE = {'stamp': None, 'payload': None}
+
+
+def _changelog_cache_stamp(readme_path):
+    """changelog 缓存签名：README 文件签名 + 仓库最新提交哈希，任一变化即失效重算"""
+    try:
+        st = os.stat(readme_path)
+        file_stamp = (st.st_mtime_ns, st.st_size)
+    except OSError as e:  # [HANDLED]
+        logger.debug(f'[api_changelog] 读取 README 签名失败: {e}')
+        file_stamp = None
+    head = ''
+    try:
+        proc = subprocess.run(
+            ['git', 'log', '-1', '--format=%h'],
+            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
+            cwd=PROJECT_DIR
+        )
+        if proc.returncode == 0:
+            head = proc.stdout.strip()
+    except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
+        logger.debug(f'[api_changelog] 读取缓存签名失败: {e}')
+    return (file_stamp, head)
+
 _loop_watchdog_last_tick = time.time()
 _LOOP_WATCHDOG_THRESHOLD = 30
 _loop_watchdog_alerted = False
@@ -15737,6 +15761,9 @@ if __name__ == '__main__':
         async def get_changelog():
             try:
                 readme_path = os.path.join(PROJECT_DIR, 'README.md')
+                _cache_stamp = _changelog_cache_stamp(readme_path)
+                if _CHANGELOG_CACHE['payload'] is not None and _CHANGELOG_CACHE['stamp'] == _cache_stamp:
+                    return jsonify(_CHANGELOG_CACHE['payload'])
                 content = await asyncio.get_running_loop().run_in_executor(_blocking_io_executor, lambda: open(readme_path, 'r', encoding='utf-8').read())
                 lines = content.split('\n')
                 changelog = []
@@ -16245,7 +16272,7 @@ if __name__ == '__main__':
                     try:
                         proc = subprocess.run(
                             ['git', 'show', '-s', '--date=short', '--format=%H%x1f%h%x1f%ad%x1f%s'] + hash_list,
-                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
+                            capture_output=True, text=True, timeout=_git_batch_timeout(),
                             cwd=PROJECT_DIR
                         )
                         if proc.returncode == 0:
@@ -16264,12 +16291,53 @@ if __name__ == '__main__':
                         logger.debug(f'[api_changelog] 批量读取提交标题失败: {e}')
                     return subjects, dates
 
+                def _git_batch_timeout():
+                    """批量 Git 读取的超时秒数：比常规子进程超时更宽松，避免大仓库一次性读取超时"""
+                    return max(15, int(TIMEOUT_CONFIG['subprocess_kill']))
+
+                def _git_history_index(versions):
+                    """一次 git log 读取全仓库提交，同时产出「版本号 -> 真实哈希」与「哈希 -> 标题/日期」索引"""
+                    version_commits = {}
+                    subjects = {}
+                    dates = {}
+                    try:
+                        proc = subprocess.run(
+                            ['git', 'log', '--all', '--date=short', '--format=%H%x1f%h%x1f%ad%x1f%s'],
+                            capture_output=True, text=True, timeout=_git_batch_timeout(),
+                            cwd=PROJECT_DIR
+                        )
+                        if proc.returncode != 0:
+                            return version_commits, subjects, dates
+                        wanted = {v.lower(): v for v in versions if v}
+                        for line in proc.stdout.splitlines():
+                            parts = line.split('\x1f')
+                            if len(parts) < 4:
+                                continue
+                            full_hash, short_hash = parts[0].strip().lower(), parts[1].strip().lower()
+                            commit_date, subject = parts[2].strip(), parts[3].strip()
+                            for key in (full_hash, short_hash):
+                                if key and subject:
+                                    subjects[key] = subject
+                                if key and commit_date:
+                                    dates[key] = commit_date
+                            for token in re.findall(r'v(\d+(?:\.\d+)+)', subject, re.I):
+                                ver = token.lower()
+                                if ver not in wanted:
+                                    continue
+                                bucket = version_commits.setdefault(wanted[ver], [])
+                                if short_hash and short_hash not in bucket and len(bucket) < 5:
+                                    bucket.append(short_hash)
+                        version_commits = {v: ', '.join(h) for v, h in version_commits.items() if h}
+                    except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
+                        logger.debug(f'[api_changelog] 读取仓库提交历史失败: {e}')
+                    return version_commits, subjects, dates
+
                 def _git_prefixes():
                     """一次性读取仓库内所有真实提交的 7 位短哈希前缀，用于识别文本里的无效哈希"""
                     try:
                         proc = subprocess.run(
                             ['git', 'rev-list', '--all', '--abbrev=7', '--abbrev-commit'],
-                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
+                            capture_output=True, text=True, timeout=_git_batch_timeout(),
                             cwd=PROJECT_DIR
                         )
                         if proc.returncode == 0:
@@ -16278,59 +16346,52 @@ if __name__ == '__main__':
                         logger.debug(f'[api_changelog] 读取仓库真实提交前缀失败: {e}')
                     return set()
 
-                def _git_show_meta(commit_hash):
-                    """读取某次提交的真实改动文件与增删行数，用于填充空的「影响文件」「变更统计」"""
-                    meta_info = {'files': '', 'stats': '', 'subject': ''}
-                    if not commit_hash:
-                        return meta_info
+                def _git_metas(hashes):
+                    """一次 git 调用读取多个提交的改动文件与增删行数，避免逐条启动子进程拖慢接口"""
+                    metas = {}
+                    hash_list = [h for h in hashes if h]
+                    if not hash_list:
+                        return metas
                     try:
-                        files_proc = subprocess.run(
-                            ['git', 'show', '--name-only', '--format=', commit_hash],
-                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
+                        proc = subprocess.run(
+                            ['git', 'log', '--no-walk=unsorted', '--numstat', '--format=%x1e%H%x1f%h'] + hash_list,
+                            capture_output=True, text=True, timeout=_git_batch_timeout(),
                             cwd=PROJECT_DIR
                         )
-                        if files_proc.returncode == 0:
-                            names = [n.strip() for n in files_proc.stdout.splitlines() if n.strip()]
+                        if proc.returncode != 0:
+                            return metas
+                        for block in proc.stdout.split('\x1e'):
+                            lines = [ln for ln in block.splitlines() if ln.strip()]
+                            if not lines:
+                                continue
+                            head_parts = lines[0].split('\x1f')
+                            full_hash = head_parts[0].strip().lower()
+                            short_hash = head_parts[1].strip().lower() if len(head_parts) > 1 else ''
+                            names = []
+                            ins_total = 0
+                            del_total = 0
+                            for line in lines[1:]:
+                                cols = line.split('\t')
+                                if len(cols) < 3:
+                                    continue
+                                names.append(cols[2].strip())
+                                ins_total += int(cols[0]) if cols[0].strip().isdigit() else 0
+                                del_total += int(cols[1]) if cols[1].strip().isdigit() else 0
+                            stats = f'{len(names)} 个文件' if names else ''
+                            if ins_total:
+                                stats = f'{stats} +{ins_total} 行'.strip()
+                            if del_total:
+                                stats = f'{stats} -{del_total} 行'.strip()
+                            meta_info = {'files': '', 'stats': stats, 'subject': ''}
                             if names:
                                 shown = ', '.join(names[:12])
                                 meta_info['files'] = shown if len(names) <= 12 else f'{shown} 等 {len(names)} 个文件'
-                        stat_proc = subprocess.run(
-                            ['git', 'show', '--shortstat', '--format=', commit_hash],
-                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
-                            cwd=PROJECT_DIR
-                        )
-                        if stat_proc.returncode == 0:
-                            file_cnt = re.search(r'(\d+)\s+file', stat_proc.stdout)
-                            ins_cnt = re.search(r'(\d+)\s+insertion', stat_proc.stdout)
-                            del_cnt = re.search(r'(\d+)\s+deletion', stat_proc.stdout)
-                            parts = []
-                            if file_cnt:
-                                parts.append(f"{file_cnt.group(1)} 个文件")
-                            if ins_cnt:
-                                parts.append(f'+{ins_cnt.group(1)} 行')
-                            if del_cnt:
-                                parts.append(f'-{del_cnt.group(1)} 行')
-                            meta_info['stats'] = ' '.join(parts)
+                            for key in (full_hash, short_hash):
+                                if key:
+                                    metas[key] = meta_info
                     except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
-                        logger.debug(f'[api_changelog] 读取提交 {commit_hash} 的 Git 明细失败: {e}')
-                    return meta_info
-
-                def _git_lookup_commit(version):
-                    """按版本号在 Git 提交信息中回溯真实哈希，用于 commit 字段缺失时回填"""
-                    if not version:
-                        return ''
-                    try:
-                        log_proc = subprocess.run(
-                            ['git', 'log', '--all', '--grep=v' + version, '--format=%h', '-n', '5'],
-                            capture_output=True, text=True, timeout=TIMEOUT_CONFIG['subprocess_kill'],
-                            cwd=PROJECT_DIR
-                        )
-                        if log_proc.returncode == 0:
-                            hashes = [h.strip() for h in log_proc.stdout.splitlines() if h.strip()]
-                            return ', '.join(list(dict.fromkeys(hashes))[:5]) if hashes else ''
-                    except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
-                        logger.debug(f'[api_changelog] 回溯版本 {version} 的 Git 哈希失败: {e}')
-                    return ''
+                        logger.debug(f'[api_changelog] 批量读取提交明细失败: {e}')
+                    return metas
 
                 def _git_head_commit():
                     """取当前仓库最新提交哈希，作为「该版本无独立提交」时的真实参照"""
@@ -16384,14 +16445,32 @@ if __name__ == '__main__':
                 _real_prefixes = set()
 
                 def _collect_git_data():
-                    _subjects, _dates = _git_subjects(_pending_subjects)
+                    _version_commits, _subjects, _dates = _git_history_index(_pending_versions)
+                    _meta_hashes = set(_pending_commits)
+                    _sub_hashes = set(_pending_subjects)
+                    for _hash_text in _version_commits.values():
+                        _first_hash = _hash_text.split(',')[0].strip()
+                        if _first_hash:
+                            _meta_hashes.add(_first_hash)
+                            _sub_hashes.add(_first_hash)
+                    _missing = {h for h in _sub_hashes if h and h.lower() not in _subjects}
+                    if _missing:
+                        _extra_subjects, _extra_dates = _git_subjects(_missing)
+                        _subjects.update(_extra_subjects)
+                        _dates.update(_extra_dates)
+                    _metas = _git_metas(_meta_hashes)
+                    _prefixes = _git_prefixes()
+                    logger.info(
+                        f'[api_changelog] Git 批量读取: 版本哈希 {len(_version_commits)} / 提交标题 {len(_subjects)}'
+                        f' / 提交日期 {len(_dates)} / 提交明细 {len(_metas)} / 真实前缀 {len(_prefixes)}'
+                    )
                     return (
-                        {c: _git_show_meta(c) for c in _pending_commits},
-                        {v: _git_lookup_commit(v) for v in _pending_versions},
+                        _metas,
+                        _version_commits,
                         _git_head_commit(),
                         _subjects,
                         _dates,
-                        _git_prefixes()
+                        _prefixes
                     )
 
                 try:
@@ -16560,6 +16639,8 @@ if __name__ == '__main__':
                     logger.debug('[api_changelog] 全部变更项字段完整，无空值')
 
                 result = {'success': True, 'changelog': changelog}
+                _CHANGELOG_CACHE['stamp'] = _cache_stamp
+                _CHANGELOG_CACHE['payload'] = result
                 _debug_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                 logger.debug(f'[{_debug_time}] [DEBUG] changelog API 返回: {len(changelog)} 个版本')
                 if changelog:
