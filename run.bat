@@ -21,7 +21,7 @@ title Szwego Crawler Tool
 call :check_admin_rights
 if errorlevel 1 (
     call :log [*] 正在请求管理员权限...
-    powershell -NoProfile -Command "Start-Process cmd -ArgumentList '/c \"%~f0\"' -Verb RunAs"
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs -WorkingDirectory '%~dp0'"
     exit /b 0
 )
 
@@ -305,8 +305,11 @@ exit /b 0
 
 :ms_timestamp
 set "TIMESTAMP="
-for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value') do set "datetime=%%I"
-if defined datetime set "TIMESTAMP=%datetime:~0,4%-%datetime:~4,2%-%datetime:~6,2% %datetime:~8,2%:%datetime:~10,2%:%datetime:~12,2%.%datetime:~15,3%"
+for /f "delims=" %%t in ('powershell -NoProfile -Command "Get-Date -Format \"yyyy-MM-dd HH:mm:ss.fff\"" 2^>nul') do set "TIMESTAMP=%%t"
+if not defined TIMESTAMP (
+    for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value 2^>nul') do set "datetime=%%I"
+    if defined datetime set "TIMESTAMP=%datetime:~0,4%-%datetime:~4,2%-%datetime:~6,2% %datetime:~8,2%:%datetime:~10,2%:%datetime:~12,2%.%datetime:~15,3%"
+)
 if not defined TIMESTAMP set "TIMESTAMP=%date% %time: =0%"
 exit /b
 
@@ -445,7 +448,7 @@ if defined CFD_VER (
 call :log_blank
 call :log [*] 启动 hostc 隧道（后台运行）...
 if exist "!HOSTC_BIN!" (
-    start /b cmd /c ""!HOSTC_BIN!" 127.0.0.1:!WEB_PORT!" < nul
+    start "" /b "!HOSTC_BIN!" 127.0.0.1:!WEB_PORT! < nul
     call :log [*] hostc 已在后台启动
 )
 
@@ -457,12 +460,10 @@ goto detect_environments
 
 :kill_process_safe
 set "PROC_NAME=%~1"
-wmic process where "name='%PROC_NAME%'" get processid,commandline 2>nul | findstr /i "xy_ws" >nul 2>&1
-if not errorlevel 1 (
-    for /f "tokens=2 delims=," %%p in ('wmic process where "name='%PROC_NAME%' and commandline like '%%xy_ws%%'" get processid /format:csv 2^>nul ^| findstr /r "[0-9]"') do (
-        taskkill /F /PID %%p >nul 2>&1
-        call :log     已终止进程 %%p (%PROC_NAME%)
-    )
+set "KILL_PS_CMD=xy_ws"
+for /f "delims=" %%p in ('powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $env:PROC_NAME -and $_.CommandLine -like ('*' + $env:KILL_PS_CMD + '*') } | ForEach-Object { $_.ProcessId }" 2^>nul') do (
+    taskkill /F /PID %%p >nul 2>&1
+    call :log     已终止进程 %%p (!PROC_NAME!)
 )
 exit /b
 
@@ -499,17 +500,23 @@ call :log [*] [全面防护] 开始清理所有可能干扰的进程...
 
 set "TOTAL_KILLED=0"
 
-for /f "tokens=2 delims=," %%p in ('wmic process where "name='python.exe' and commandline like '%%main.py%%'" get processid /format:csv 2^>nul ^| findstr /r "[0-9]"') do (
+set "KILL_PS_NAME=python.exe"
+set "KILL_PS_CMD=main.py"
+for /f "delims=" %%p in ('powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $env:KILL_PS_NAME -and $_.CommandLine -like ('*' + $env:KILL_PS_CMD + '*') } | ForEach-Object { $_.ProcessId }" 2^>nul') do (
     taskkill /F /PID %%p >nul 2>&1
     set /a TOTAL_KILLED+=1
 )
 
-for /f "tokens=2 delims=," %%p in ('wmic process where "name='node.exe' and commandline like '%%hostc%%'" get processid /format:csv 2^>nul ^| findstr /r "[0-9]"') do (
+set "KILL_PS_NAME=node.exe"
+set "KILL_PS_CMD=hostc"
+for /f "delims=" %%p in ('powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $env:KILL_PS_NAME -and $_.CommandLine -like ('*' + $env:KILL_PS_CMD + '*') } | ForEach-Object { $_.ProcessId }" 2^>nul') do (
     taskkill /F /PID %%p >nul 2>&1
     set /a TOTAL_KILLED+=1
 )
 
-for /f "tokens=2 delims=," %%p in ('wmic process where "name='cloudflared.exe' and commandline like '%%xy_ws%%'" get processid /format:csv 2^>nul ^| findstr /r "[0-9]"') do (
+set "KILL_PS_NAME=cloudflared.exe"
+set "KILL_PS_CMD=xy_ws"
+for /f "delims=" %%p in ('powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $env:KILL_PS_NAME -and $_.CommandLine -like ('*' + $env:KILL_PS_CMD + '*') } | ForEach-Object { $_.ProcessId }" 2^>nul') do (
     taskkill /F /PID %%p >nul 2>&1
     set /a TOTAL_KILLED+=1
 )
@@ -535,7 +542,9 @@ set "KILL_RETRY=0"
 
 :kill_residual_retry
 set "RESIDUAL_COUNT=0"
-for /f "tokens=2 delims=," %%p in ('wmic process where "name='python.exe' and commandline like '%%main.py%%'" get processid /format:csv 2^>nul ^| findstr /r "[0-9]"') do (
+set "KILL_PS_NAME=python.exe"
+set "KILL_PS_CMD=main.py"
+for /f "delims=" %%p in ('powershell -NoProfile -Command "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $env:KILL_PS_NAME -and $_.CommandLine -like ('*' + $env:KILL_PS_CMD + '*') } | ForEach-Object { $_.ProcessId }" 2^>nul') do (
     taskkill /F /PID %%p >nul 2>&1
     set /a RESIDUAL_COUNT+=1
 )
@@ -559,21 +568,32 @@ exit /b
 
 :check_and_fix_playwright
 set "PLAYWRIGHT_VER="
-for /f "delims=" %%v in ('python -c "from importlib.metadata import version; print(version('playwright'))" 2^>nul') do set "PLAYWRIGHT_VER=%%v"
+for /d %%d in ("%~dp0.venv\Lib\site-packages\playwright-*.dist-info") do set "PLAYWRIGHT_VER=%%~nxd"
+if not defined PLAYWRIGHT_VER for /d %%d in ("%~dp0_python\Lib\site-packages\playwright-*.dist-info") do set "PLAYWRIGHT_VER=%%~nxd"
+if defined PLAYWRIGHT_VER (
+    set "PLAYWRIGHT_VER=!PLAYWRIGHT_VER:playwright-=!"
+    set "PLAYWRIGHT_VER=!PLAYWRIGHT_VER:.dist-info=!"
+)
 if not defined PLAYWRIGHT_VER set "PLAYWRIGHT_VER=unknown"
 
 set "PW_ENV_PATH="
 if defined PLAYWRIGHT_BROWSERS_PATH set "PW_ENV_PATH=!PLAYWRIGHT_BROWSERS_PATH!"
 
 call :detect_playwright_browsers_path
-if defined PW_FOUND_PATH (
-    set "PLAYWRIGHT_BROWSERS_PATH=!PW_FOUND_PATH!"
-    call :log     [Playwright] ✅ Chromium 浏览器驱动正常 (Playwright v!PLAYWRIGHT_VER!)
-    call :log     [Playwright]    驱动目录: !PLAYWRIGHT_BROWSERS_PATH!
-    exit /b
-)
+if not defined PW_FOUND_PATH goto :pw_driver_not_found
 
-call :log     [Playwright] ⚠️  未检测到本地 Chromium 浏览器驱动 (Playwright v!PLAYWRIGHT_VER!)
+set "PLAYWRIGHT_BROWSERS_PATH=!PW_FOUND_PATH!"
+call :log     [Playwright] ✅ Chromium 浏览器驱动正常 - Playwright v!PLAYWRIGHT_VER!
+call :log     [Playwright]    驱动目录: !PLAYWRIGHT_BROWSERS_PATH!
+if "!PW_HAS_WINLDD!"=="0" (
+    call :log     [Playwright] ⚠️  缺少 winldd PrintDeps.exe，浏览器启动会失败
+    call :log     [Playwright]     请下载 winldd-win64.zip 解压到 !PLAYWRIGHT_BROWSERS_PATH!\winldd-1007
+    exit /b 1
+)
+exit /b
+
+:pw_driver_not_found
+call :log     [Playwright] ⚠️  未检测到本地 Chromium 浏览器驱动 - Playwright v!PLAYWRIGHT_VER!
 call :log     [Playwright] ℹ️  已禁用自动下载，请确保本地浏览器目录存在
 exit /b 1
 
@@ -604,6 +624,12 @@ for /d %%d in ("!PW_PROBE_DIR!\chromium-*") do (
     ) else if exist "%%~fd\chrome-win64\headless_shell.exe" (
         set "PW_FOUND_PATH=!PW_PROBE_DIR!"
     )
+)
+if defined PW_FOUND_PATH (
+    :: Windows 上 Playwright 启动前需 winldd 的 PrintDeps.exe 做依赖校验，缺失会导致启动失败
+    set "PW_HAS_WINLDD=0"
+    for /d %%w in ("!PW_PROBE_DIR!\winldd-*") do if exist "%%~fw\PrintDeps.exe" set "PW_HAS_WINLDD=1"
+    exit /b
 )
 if defined PW_FOUND_PATH exit /b
 for /d %%d in ("!PW_PROBE_DIR!\chromium_headless_shell-*") do (
@@ -689,6 +715,9 @@ call :log ========================================
 set "VENV_PATH=.venv"
 set "FASTEST_PIP_MIRROR="
 set "FASTEST_NPM_MIRROR="
+:: 锁定 Python 3.9 系列：requirements.txt 中 pandas<2.4 / cryptography<44 等依赖
+:: 在 3.10+ 新版本上无可用 wheel（如 3.15 上 pandas 只剩 3.x），故固定 3.9 以保证依赖可装
+set "PY_TARGET_SERIES=3.9"
 
 call :detect_python_env
 if errorlevel 1 (
@@ -703,62 +732,134 @@ call :test_npm_mirrors
 
 goto detect_venv
 
+:verify_python_cmd
+:: 参数=命令或路径（支持 py -3.9 这类带参数形式）；实际运行 --version 校验（排除应用商店存根）
+set "VERIFIED_PY_VER="
+set "VP_CMD=%*"
+for /f "delims=" %%v in ('%VP_CMD% --version 2^>nul') do set "VERIFIED_PY_VER=%%v"
+if not defined VERIFIED_PY_VER exit /b 1
+echo !VERIFIED_PY_VER! | findstr /i "Python" >nul 2>&1
+if errorlevel 1 (
+    set "VERIFIED_PY_VER="
+    exit /b 1
+)
+exit /b 0
+
+:verify_python39
+:: 参数=命令或路径；校验是否为可用的 Python 3.9（版本不符则返回 errorlevel 1）
+call :verify_python_cmd %*
+if errorlevel 1 exit /b 1
+echo !VERIFIED_PY_VER! | findstr /c:"Python %PY_TARGET_SERIES%." >nul 2>&1
+if errorlevel 1 exit /b 1
+exit /b 0
+
 :detect_python_env
 call :log [1/6] 检测Python环境...
 
 set "PYTHON_CMD="
-where py >nul 2>&1 && set "PYTHON_CMD=py"
-if not defined PYTHON_CMD where python >nul 2>&1 && set "PYTHON_CMD=python"
+set "CUR_PY_VER="
 
+:: 0) 优先复用上次自动安装到脚本目录的 Python（_python），但必须是 3.9 系列
+if exist "%CD%\_python\python.exe" (
+    call :verify_python39 "%CD%\_python\python.exe"
+    if not errorlevel 1 (
+        set "PYTHON_CMD=%CD%\_python\python.exe"
+        set "CUR_PY_VER=!VERIFIED_PY_VER!"
+        set "PATH=!PATH!;%CD%\_python"
+        call :log [*] 复用本地已安装Python: %CD%\_python
+    ) else (
+        call :log [*] 本地 _python 版本非 %PY_TARGET_SERIES%，清理后重新安装
+        rd /s /q "%CD%\_python" >nul 2>&1
+    )
+)
+
+:: 1) 其次使用 py launcher 的 3.9（解析出真实 python.exe 路径，避免后续调用失败）
+if not defined PYTHON_CMD (
+    where py >nul 2>&1
+    if not errorlevel 1 (
+        call :verify_python39 py -3.9
+        if not errorlevel 1 (
+            set "PY_LAUNCHER_EXE="
+            for /f "delims=" %%e in ('py -3.9 -c "import sys;print(sys.executable)" 2^>nul') do set "PY_LAUNCHER_EXE=%%e"
+            if defined PY_LAUNCHER_EXE (
+                set "PYTHON_CMD=!PY_LAUNCHER_EXE!"
+                set "CUR_PY_VER=!VERIFIED_PY_VER!"
+                for %%P in ("!PY_LAUNCHER_EXE!") do set "PATH=!PATH!;%%~dpP"
+                call :log [*] 通过 py launcher 找到 Python 3.9: !PY_LAUNCHER_EXE!
+            )
+        )
+    )
+)
+
+:: 2) 其次使用 PATH 中的 python（必须是 3.9，且排除 WindowsApps 应用商店存根）
+if not defined PYTHON_CMD (
+    where python >nul 2>&1
+    if not errorlevel 1 (
+        set "PY_FOUND_PATH="
+        for /f "delims=" %%p in ('where python 2^>nul') do (
+            if not defined PY_FOUND_PATH (
+                echo %%p | findstr /i /c:"WindowsApps" >nul 2>&1
+                if errorlevel 1 (
+                    call :verify_python39 "%%p"
+                    if not errorlevel 1 set "PY_FOUND_PATH=%%p"
+                )
+            )
+        )
+        if defined PY_FOUND_PATH (
+            set "PYTHON_CMD=!PY_FOUND_PATH!"
+            set "CUR_PY_VER=!VERIFIED_PY_VER!"
+        )
+    )
+)
+
+:: 3) 再检查常见安装目录（仅接受 3.9）
 if not defined PYTHON_CMD (
     call :log Python未在PATH中，正在尝试查找或自动安装...
-    
     set "PYTHON_PATH="
-    for /d %%p in ("C:\Python3*") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
-    for /d %%p in ("C:\Program Files\Python3*") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
-    for /d %%p in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
-    
+    for /d %%p in ("C:\Python3*") do if exist "%%p\python.exe" if not defined PYTHON_PATH (
+        call :verify_python39 "%%p\python.exe"
+        if not errorlevel 1 set "PYTHON_PATH=%%p\python.exe"
+    )
+    for /d %%p in ("C:\Program Files\Python3*") do if exist "%%p\python.exe" if not defined PYTHON_PATH (
+        call :verify_python39 "%%p\python.exe"
+        if not errorlevel 1 set "PYTHON_PATH=%%p\python.exe"
+    )
+    for /d %%p in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%p\python.exe" if not defined PYTHON_PATH (
+        call :verify_python39 "%%p\python.exe"
+        if not errorlevel 1 set "PYTHON_PATH=%%p\python.exe"
+    )
     if defined PYTHON_PATH (
         call :log [*] 找到Python: !PYTHON_PATH!
         for %%P in ("!PYTHON_PATH!") do set "PATH=!PATH!;%%~dpP"
         set "PYTHON_CMD=!PYTHON_PATH!"
-    ) else (
-        call :log [*] 正在自动安装Python...
-        call :auto_install_python
-        if errorlevel 1 exit /b 1
+        set "CUR_PY_VER=!VERIFIED_PY_VER!"
     )
-) else (
+)
+
+:: 4) 仍找不到则自动安装
+if not defined PYTHON_CMD (
+    call :log [*] 正在自动安装Python...
+    call :auto_install_python
+    if not defined PYTHON_CMD (
+        call :log [ERROR] Python 自动安装失败
+        exit /b 1
+    )
     for /f "delims=" %%v in ('"!PYTHON_CMD!" --version 2^>nul') do set "CUR_PY_VER=%%v"
+)
+
+if not defined PYTHON_CMD (
+    call :log [ERROR] 无法找到或安装Python
+    exit /b 1
+)
+
+if defined CUR_PY_VER (
     call :log     当前Python版本: !CUR_PY_VER!
-    
-    call :check_python_latest_version "!CUR_PY_VER!"
-    if errorlevel 2 (
-        call :log [*] 已跳过 Python 版本升级检查
-    ) else (
-        if errorlevel 1 (
-            call :log [提示] 检测到Python有新版本，如需升级请手动执行: winget upgrade Python.Python.3
-        ) else (
-            call :log [*] Python已是最新版本
-        )
-    )
+    call :log [*] 已锁定 Python %PY_TARGET_SERIES% 系列，跳过版本升级检查
 )
 
 call :log_blank
 call :log Python版本：
-if defined PYTHON_CMD (
-    if exist "!PYTHON_CMD!" (
-        for /f "delims=" %%v in ('"!PYTHON_CMD!" --version 2^>nul') do call :log     %%v
-    ) else (
-        where !PYTHON_CMD! >nul 2>&1
-        if not errorlevel 1 (
-            for /f "delims=" %%v in ('!PYTHON_CMD! --version 2^>nul') do call :log     %%v
-        ) else (
-            call :log [WARNING] Python路径不存在: !PYTHON_CMD!
-        )
-    )
-) else (
-    call :log [ERROR] 未找到Python解释器
-)
+for /f "delims=" %%v in ('"!PYTHON_CMD!" --version 2^>nul') do call :log     %%v
 
 call :log [*] 检测虚拟环境状态...
 if defined VIRTUAL_ENV (
@@ -791,37 +892,98 @@ if not defined PYTHON_LATEST_VERSION (
 call :log 检测到Python最新版本: %PYTHON_LATEST_VERSION%
 exit /b
 
+:get_python_candidates
+:: 参数1=版本系列前缀（默认取 PY_TARGET_SERIES）
+:: 返回该系列可用于 Windows 的安装包候选版本（空格分隔，降序）
+:: 注意：3.9.14 起官方只提供源码包，Windows 安装包止于 3.9.13，故不再解析镜像目录
+set "PY_SERIES=%~1"
+if not defined PY_SERIES set "PY_SERIES=%PY_TARGET_SERIES%"
+set "PY_VER_CANDIDATES="
+if /i "%PY_SERIES%"=="3.9" (
+    set "PY_VER_CANDIDATES=3.9.13 3.9.12 3.9.11 3.9.10 3.9.9 3.9.8 3.9.7 3.9.6 3.9.5 3.9.4 3.9.3 3.9.2 3.9.1 3.9.0"
+)
+if not defined PY_VER_CANDIDATES (
+    set "PY_VER_PATTERN=%PY_SERIES:.=\.%\.(\d+)/"
+    for /f "delims=" %%v in ('curl.exe -sL --connect-timeout 8 --max-time 20 https://mirrors.huaweicloud.com/python/ 2^>nul ^| powershell -NoProfile -Command "$s = ($input | Out-String); $m = [regex]::Matches($s, $env:PY_VER_PATTERN); $v = $m | ForEach-Object { $_.Value.TrimEnd([char]47) } | Sort-Object { [version]$_ } -Descending -Unique | Select-Object -First 8; if ($v) { $v -join ([char]32) }"') do set "PY_VER_CANDIDATES=%%v"
+)
+exit /b 0
+
+:check_url_ok
+:: 参数1=URL；返回 errorlevel 0 表示可下载（跟随重定向后 HTTP 200）
+set "CU_HTTP="
+for /f "delims=" %%c in ('curl.exe -sIL -o NUL -w "%%{http_code}" --connect-timeout 5 --max-time 15 "%~1" 2^>nul') do set "CU_HTTP=%%c"
+if "!CU_HTTP!"=="200" exit /b 0
+exit /b 1
+
+:try_winget_python
+:: 参数1=版本后缀（如 3.9）；安装成功后设置 PYTHON_CMD 并校验可用性
+set "PYW_VER=%~1"
+winget install Python.Python.%PYW_VER% --accept-package-agreements --accept-source-agreements --silent --disable-interactivity >nul 2>&1
+set "PYTHON_PATH="
+for /d %%p in ("%LOCALAPPDATA%\Programs\Python\Python!PYW_VER:.=!") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
+for /d %%p in ("C:\Program Files\Python!PYW_VER:.=!") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
+if defined PYTHON_PATH (
+    call :verify_python39 "!PYTHON_PATH!"
+    if not errorlevel 1 (
+        set "PYTHON_CMD=!PYTHON_PATH!"
+        for %%P in ("!PYTHON_PATH!") do set "PATH=!PATH!;%%~dpP"
+        call :log [*] Python 安装成功: !PYTHON_PATH!
+    )
+)
+exit /b 0
+
 :auto_install_python
-call :get_latest_python_version
-call :log     检测到Python最新版本: %PYTHON_LATEST_VERSION%
+call :log     目标Python版本: %PY_TARGET_SERIES% 系列（requirements 依赖仅在此系列有完整 wheel）
 
 call :log     尝试使用 Winget 安装...
 where winget >nul 2>&1
 if not errorlevel 1 (
-    winget install Python.Python.3 --accept-package-agreements --accept-source-agreements --silent
+    call :try_winget_python %PY_TARGET_SERIES%
+    if defined PYTHON_CMD exit /b 0
+)
+
+call :log     尝试使用 Chocolatey 安装...
+where choco >nul 2>&1
+if not errorlevel 1 (
+    choco install python --version=3.9.13 -y >nul 2>&1
+    set "PYTHON_PATH="
+    for /d %%p in ("C:\Python39") do if exist "%%p\python.exe" set "PYTHON_PATH=%%p\python.exe"
+    if defined PYTHON_PATH (
+        call :verify_python39 "!PYTHON_PATH!"
+        if not errorlevel 1 (
+            set "PYTHON_CMD=!PYTHON_PATH!"
+            for %%P in ("!PYTHON_PATH!") do set "PATH=!PATH!;%%~dpP"
+            call :log [*] Python 安装成功: !PYTHON_PATH!
+            exit /b 0
+        )
+    )
+    where py >nul 2>&1
     if not errorlevel 1 (
-        where py >nul 2>&1 && set "PYTHON_CMD=py"
-        where python >nul 2>&1 && set "PYTHON_CMD=python"
-        if defined PYTHON_CMD (
+        call :verify_python39 py -3.9
+        if not errorlevel 1 (
+            set "PYTHON_CMD=py -3.9"
             call :log [*] Python 安装成功
             exit /b 0
         )
     )
 )
 
-call :log     尝试使用 Chocolatey 安装...
-where choco >nul 2>&1
-if not errorlevel 1 (
-    choco install python -y
-    if not errorlevel 1 (
-        set "PYTHON_CMD=python"
-        call :log [*] Python 安装成功
-        exit /b 0
+call :log     轮询最快Python镜像源并下载...
+:: 只取 3.9 系列的候选版本，并校验安装包真实存在（HTTP 200）后再下载
+call :get_python_candidates %PY_TARGET_SERIES%
+set "PYTHON_VERSION="
+for %%V in (!PY_VER_CANDIDATES!) do (
+    if not defined PYTHON_VERSION (
+        call :check_url_ok "https://mirrors.huaweicloud.com/python/%%V/python-%%V-amd64.exe"
+        if not errorlevel 1 set "PYTHON_VERSION=%%V"
     )
 )
+if not defined PYTHON_VERSION (
+    call :log [ERROR] 未能在镜像中找到可下载的 Python %PY_TARGET_SERIES% 安装包
+    exit /b 1
+)
+call :log     选定可下载版本: !PYTHON_VERSION!
 
-call :log     轮询最快Python镜像源并下载...
-set "PYTHON_VERSION=%PYTHON_LATEST_VERSION%"
 set "PY_MIRRORS[0]=https://mirrors.huaweicloud.com/python/%PYTHON_VERSION%/python-%PYTHON_VERSION%-amd64.exe|华为云"
 set "PY_MIRRORS[1]=https://registry.npmmirror.com/-/binary/python/%PYTHON_VERSION%/python-%PYTHON_VERSION%-amd64.exe|npmmirror"
 set "PY_MIRRORS[2]=https://www.python.org/ftp/python/%PYTHON_VERSION%/python-%PYTHON_VERSION%-amd64.exe|Python官方"
@@ -850,10 +1012,21 @@ for /L %%i in (0,1,2) do (
 )
 call :log     使用最快镜像下载Python...
 if not exist "%TEMP%\python_installer.exe" (
-    curl.exe -L -o "%TEMP%\python_installer.exe" "!PY_BEST_URL!"
+    curl.exe -fL -o "%TEMP%\python_installer.exe" "!PY_BEST_URL!" 2>nul
 )
 
-if exist "%TEMP%\python_installer.exe" (
+:: 校验安装包大小（正常 > 10MB），避免 404 错误页被误当作安装包
+set "PY_DL_SIZE=0"
+if exist "%TEMP%\python_installer.exe" for %%A in ("%TEMP%\python_installer.exe") do set "PY_DL_SIZE=%%~zA"
+if !PY_DL_SIZE! LSS 10485760 (
+    call :log [WARNING] 下载文件异常（!PY_DL_SIZE! 字节），改用官方源重试...
+    del "%TEMP%\python_installer.exe" 2>nul
+    curl.exe -fL -o "%TEMP%\python_installer.exe" "https://www.python.org/ftp/python/!PYTHON_VERSION!/python-!PYTHON_VERSION!-amd64.exe" 2>nul
+    set "PY_DL_SIZE=0"
+    if exist "%TEMP%\python_installer.exe" for %%A in ("%TEMP%\python_installer.exe") do set "PY_DL_SIZE=%%~zA"
+)
+
+if exist "%TEMP%\python_installer.exe" if !PY_DL_SIZE! GEQ 10485760 (
     if not exist "%CD%\_python" mkdir "%CD%\_python"
     "%TEMP%\python_installer.exe" /quiet InstallAllUsers=0 PrependPath=0 Include_pip=1 TargetDir="%CD%\_python"
     if exist "%CD%\_python\python.exe" (
@@ -1404,12 +1577,22 @@ exit /b 0
 :detect_venv
 call :log [5/6] 检测Python虚拟环境...
 
+set "VENV_EXISTS=0"
 if exist .venv\Scripts\activate.bat (
-    call :log 检测到虚拟环境：.venv
-    set "VENV_EXISTS=1"
+    set "VENV_MATCH=0"
+    if exist .venv\pyvenv.cfg (
+        findstr /b /c:"version = %PY_TARGET_SERIES%." ".venv\pyvenv.cfg" >nul 2>&1
+        if not errorlevel 1 set "VENV_MATCH=1"
+    )
+    if "!VENV_MATCH!"=="1" (
+        call :log 检测到虚拟环境：.venv（Python %PY_TARGET_SERIES%）
+        set "VENV_EXISTS=1"
+    ) else (
+        call :log [!] 现有虚拟环境非 Python %PY_TARGET_SERIES%，正在重建...
+        rd /s /q ".venv" >nul 2>&1
+    )
 ) else (
     call :log 未检测到虚拟环境
-    set "VENV_EXISTS=0"
 )
 goto setup_venv
 
@@ -1590,10 +1773,10 @@ if not defined USE_WATCHDOG_DAEMON set "USE_WATCHDOG_DAEMON=1"
 
 if "!USE_WATCHDOG_DAEMON!"=="1" (
     call :log [*] 内置看门狗守护模式（main.py --watchdog）启动中...
-    start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --watchdog --web --excel-fill --port !WEB_PORT!" < nul
+    start "" /b "!VENV_PATH!\Scripts\python.exe" main.py --watchdog --web --excel-fill --port !WEB_PORT! < nul
 ) else (
     call :log [*] 使用标准模式启动Web服务...
-    start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --excel-fill --port !WEB_PORT!" < nul
+    start "" /b "!VENV_PATH!\Scripts\python.exe" main.py --web --excel-fill --port !WEB_PORT! < nul
 )
 
 call :log 等待 Web 服务启动完成...
@@ -1770,7 +1953,7 @@ ping -n !WEB_RESTART_COOLDOWN! 127.0.0.1 >nul 2>&1
 call :ms_timestamp
 call :log [!TIMESTAMP!] [看门狗] 🚀 正在重新启动Web服务...
 call "!VENV_PATH!\Scripts\activate.bat"
-start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --excel-fill --port !WEB_PORT!" < nul
+start "" /b "!VENV_PATH!\Scripts\python.exe" main.py --web --excel-fill --port !WEB_PORT! < nul
 call :ms_timestamp
 call :log [!TIMESTAMP!] [看门狗] ⏱️  等待Web服务启动...
 set "RESTART_WAIT=0"
@@ -1814,7 +1997,7 @@ ping -n !WEB_RESTART_COOLDOWN! 127.0.0.1 >nul 2>&1
 call :ms_timestamp
 call :log [!TIMESTAMP!] [AutoRestart] 正在重新启动Web服务...
 call "!VENV_PATH!\Scripts\activate.bat"
-start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --web --excel-fill --port !WEB_PORT!" < nul
+start "" /b "!VENV_PATH!\Scripts\python.exe" main.py --web --excel-fill --port !WEB_PORT! < nul
 call :ms_timestamp
 call :log [!TIMESTAMP!] [AutoRestart] 等待Web服务启动...
 set "RESTART_WAIT=0"
@@ -1841,7 +2024,7 @@ goto :eof
 
 :check_daemon_alive
 set "DAEMON_COUNT=0"
-for /f "delims=" %%c in ('powershell -NoProfile -Command "@(Get-CimInstance Win32_Process ^| Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*--watchdog*' }).Count" 2^>nul') do set "DAEMON_COUNT=%%c"
+for /f "delims=" %%c in ('powershell -NoProfile -Command "@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*--watchdog*' }).Count" 2^>nul') do set "DAEMON_COUNT=%%c"
 if not defined DAEMON_COUNT set "DAEMON_COUNT=0"
 if !DAEMON_COUNT! gtr 0 (
     set "DAEMON_MISS_COUNT=0"
@@ -1883,7 +2066,7 @@ ping -n !WEB_RESTART_COOLDOWN! 127.0.0.1 >nul 2>&1
 call :ms_timestamp
 call :log [!TIMESTAMP!] [DaemonGuard] 🚀 正在重新启动守护进程...
 call "!VENV_PATH!\Scripts\activate.bat"
-start /b cmd /c "call "!VENV_PATH!\Scripts\activate.bat" && python main.py --watchdog --web --excel-fill --port !WEB_PORT!" < nul
+start "" /b "!VENV_PATH!\Scripts\python.exe" main.py --watchdog --web --excel-fill --port !WEB_PORT! < nul
 call :ms_timestamp
 call :log [!TIMESTAMP!] [DaemonGuard] ⏱️  等待Web服务启动...
 set "RESTART_WAIT=0"

@@ -34,7 +34,7 @@ README = PROJECT_DIR / 'README.md'
 
 PY_REQUIRED = ['main.py', 'config/crypto_tool.py', 'test/generate_docx.py', 'test/security_audit.py',
                'test/code_style_check.py', 'test/browser_adapt_test.py']
-PY_EXCLUDE_DIRS = {'.git', '.venv', '.idea', 'node_modules', 'tools', 'temp', 'file'}
+PY_EXCLUDE_DIRS = {'.git', '.venv', '.idea', 'node_modules', 'tools', 'temp', 'file', '_python'}
 JS_TARGETS = ['dist/app.js']
 
 MAX_LINE_LEN = 120
