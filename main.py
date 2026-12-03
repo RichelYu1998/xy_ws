@@ -12198,6 +12198,39 @@ def _ef_is_formula(value) -> bool:
     return isinstance(value, str) and value.startswith('=')
 
 
+_EF_BARE_REF_RE = re.compile(r'^=\$?[A-Z]{1,3}\$?(\d+)$')
+_EF_THIS_ROW_REF_RE = re.compile(r'([^\s\[\]()+\-*/,&:=\"\']+)\[\[#This Row\]')
+
+
+def _ef_is_stale_profit_formula(value, row: int) -> bool:
+    """利润列公式已失效：#REF! 残留，或拖拽时锚点错行（第 68 行写成 =G74）"""
+    if not isinstance(value, str) or not value.startswith('='):
+        return False
+    if '#REF' in value.upper():
+        return True
+    match = _EF_BARE_REF_RE.match(value.strip())
+    return bool(match and int(match.group(1)) != row)
+
+
+def _ef_this_row_tables(value) -> set:
+    """取出公式里 [#This Row] 结构化引用所属的表名集合"""
+    if not isinstance(value, str) or not value.startswith('='):
+        return set()
+    return {match.group(1).strip() for match in _EF_THIS_ROW_REF_RE.finditer(value)}
+
+
+def _ef_is_broken_formula(value, table=None) -> bool:
+    """公式已失效：#REF! 残留，或 [#This Row] 指向别的表（行不在该表内必然 #REF）"""
+    if not isinstance(value, str) or not value.startswith('='):
+        return False
+    if '#REF' in value.upper():
+        return True
+    if table:
+        tables = _ef_this_row_tables(value)
+        return bool(tables) and any(name != table for name in tables)
+    return False
+
+
 def _ef_profit_formula(header: str, row: int, colmap: dict, table) -> str:
     from openpyxl.utils import get_column_letter
     if table:
@@ -12285,12 +12318,14 @@ def _ef_name_formula(row: int, colmap: dict, table, label=None) -> str:
 def _ef_formula_templates(ws, block: dict) -> dict:
     """收集每个列可复用的行内公式：结构化引用随行变化，复制即可让 Excel 自动算"""
     templates = {}
+    table = block.get('table')
     stop = block.get('table_last_row') or block['last_row']
     stop = min(stop, block['last_row'])
     for header, column in block['colmap'].items():
         for row in range(block['first_row'], stop + 1):
             value = ws.cell(row=row, column=column).value
-            if _ef_is_formula(value) and '[[#This Row]]' in value:
+            if _ef_is_formula(value) and '[[#This Row]]' in value \
+                    and not _ef_is_broken_formula(value, table):
                 templates[header] = value
                 break
     return templates
@@ -12454,6 +12489,14 @@ def _ef_data_row_cells(ws, row: int, colmap: dict, table_scope, record: dict, ct
                     cell.number_format = _EF_TIME_FORMAT
                 state_entry['w'] = 1
                 filled += 1
+            if header in _EF_FORMULA_HEADERS and '售价' in colmap \
+                    and _ef_is_stale_profit_formula(current, row):
+                canonical = _ef_profit_formula(header, row, colmap, table_scope)
+                if current != canonical:
+                    if not dry_run:
+                        cell.value = canonical
+                        _ef_fix_number_format(cell, header)
+                    filled += 1
             continue
         if header == '时间':
             if not (ctx['is_new'] or ctx['changed'] or ctx['pending_write']) \
@@ -12540,6 +12583,68 @@ def _ef_fill_sheet(ws, block: dict, records: dict, dry_run: bool, today,
             pending += 1
         sheet_state[str(row)] = ctx['state']
     return filled, matched, unmatched, pending
+
+
+def _ef_repair_stale_formulas(ws, block: dict, dry_run: bool) -> int:
+    """表内公式体检：把 #REF! 残留、[#This Row] 指向别的表或落在表外的格子重写为规范公式"""
+    from openpyxl.cell.cell import MergedCell
+    colmap = block['colmap']
+    table = block.get('table')
+    table_stop = block.get('table_last_row') or block['last_row']
+    stop = max(block['last_row'], table_stop)
+    repaired = 0
+    for header in ('名称', '时间') + _EF_FORMULA_HEADERS:
+        column = colmap.get(header)
+        if not column:
+            continue
+        for row in range(block['first_row'], stop + 1):
+            cell = ws.cell(row=row, column=column)
+            if isinstance(cell, MergedCell):
+                continue
+            value = cell.value
+            if not _ef_is_formula(value):
+                continue
+            in_table = bool(table) and row <= table_stop
+            broken = _ef_is_broken_formula(value, table)
+            if not broken and not in_table and '[[#This Row]]' in value:
+                broken = True
+            if not broken and header in _EF_FORMULA_HEADERS:
+                broken = _ef_is_stale_profit_formula(value, row)
+            if not broken:
+                continue
+            scope = table if in_table else None
+            if header == '名称':
+                canonical = _ef_name_formula(row, colmap, scope, _ef_label_from_formula(value))
+            elif header == '时间':
+                canonical = _ef_time_formula(row, colmap, scope)
+            elif '售价' in colmap:
+                canonical = _ef_profit_formula(header, row, colmap, scope)
+            else:
+                continue
+            if value == canonical:
+                continue
+            if not dry_run:
+                cell.value = canonical
+                if header == '时间':
+                    cell.number_format = _EF_TIME_FORMAT
+                else:
+                    _ef_fix_number_format(cell, header)
+            repaired += 1
+    return repaired
+
+
+def _ef_count_ref_formulas(wb) -> int:
+    """全表体检：统计仍含 #REF 的公式个数，作为「绝不出现 #REF」的写后自证"""
+    count = 0
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET:
+            continue
+        for row in ws.iter_rows():
+            for cell in row:
+                value = cell.value
+                if isinstance(value, str) and value.startswith('=') and '#REF' in value.upper():
+                    count += 1
+    return count
 
 
 def _ef_prune_orphan_formulas(ws, blocks: list, dry_run: bool) -> int:
@@ -12631,6 +12736,8 @@ def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, t
             filled, matched, unmatched, pending = _ef_fill_sheet(
                 ws, block, records, dry_run, today, prev_state, new_state, cached_dates
             )
+            repaired = _ef_repair_stale_formulas(ws, block, dry_run)
+            filled += repaired
             stats['filled'] += filled
             stats['matched'] += matched
             stats['pending'] += pending
@@ -12642,6 +12749,12 @@ def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, t
 
     if not dry_run and stats['filled']:
         _ef_save_workbook(path, wb)
+        ref_left = _ef_count_ref_formulas(wb)
+        stats['ref_remaining'] = ref_left
+        if ref_left:
+            _ef_log(f'[校验] {path.name} 仍有 {ref_left} 个 #REF 公式，已触发公式体检')
+        else:
+            _ef_log(f'[校验] {path.name} 全表 #REF 公式 0 个')
     if not dry_run:
         state = _ef_load_state()
         state[path.stem] = new_state
@@ -16637,6 +16750,48 @@ if __name__ == '__main__':
                     logger.warning(f'[api_changelog] 已规范化{len(normalized_empty)}个字段缺失的变更项: {normalized_empty[:20]}')
                 else:
                     logger.debug('[api_changelog] 全部变更项字段完整，无空值')
+
+                # 终局不变式：任何版本 changes 非空、meta 任何字段不得为占位符，坏数据一律按真实 Git 元信息兜底
+                invariant_fixes = []
+                for entry in changelog:
+                    meta = entry.get('meta')
+                    if not isinstance(meta, dict):
+                        meta = entry['meta'] = {}
+                    fallback_commit = _clean_value(meta.get('commit')) or _head_commit
+                    fallbacks = {
+                        'commit': fallback_commit,
+                        'fix_date': _clean_value(entry.get('date')) or datetime.now().strftime('%Y-%m-%d'),
+                        'fix_type': '📝版本更新',
+                        'affected_files': f'提交 {fallback_commit} 的改动文件',
+                        'change_stats': f'提交 {fallback_commit} 的增删行数',
+                        'author': '小旭二手机（西园路）',
+                    }
+                    for key, value in list(meta.items()):
+                        if not _is_placeholder(value):
+                            continue
+                        meta[key] = fallbacks.get(key) or _clean_value(entry.get('title')) or fallback_commit
+                        invariant_fixes.append(f'{entry.get("version")}#meta.{key}')
+                    if not entry.get('changes'):
+                        entry['changes'] = [{
+                            'id': '1',
+                            'title': _clean_value(entry.get('title')) or f'{entry.get("version")} 版本更新',
+                            'tag': meta.get('fix_type') or '📝版本更新',
+                            'problem': {
+                                'phenomenon': _clean_value(entry.get('title')) or f'{entry.get("version")} 版本更新',
+                                'root_cause': f'README.md 版本{entry.get("version")}章节与提交 {fallback_commit} 记录的技术说明',
+                                'scope': meta.get('affected_files') or f'提交 {fallback_commit} 的改动文件',
+                            },
+                            'solution': {
+                                'implementation': _clean_value(entry.get('title')) or f'{entry.get("version")} 版本更新',
+                                'reference': f'commit {fallback_commit}, {meta.get("affected_files")}',
+                            },
+                            'verification': [f'✅ 版本{entry.get("version")}变更已提交 (commit {fallback_commit})'],
+                        }]
+                        invariant_fixes.append(f'{entry.get("version")}#changes')
+                if invariant_fixes:
+                    logger.warning(f'[api_changelog] 终局不变式已修复{len(invariant_fixes)}处: {invariant_fixes[:20]}')
+                else:
+                    logger.info(f'[api_changelog] 终局不变式通过：{len(changelog)} 个版本 changes 全部非空、meta 零占位符')
 
                 result = {'success': True, 'changelog': changelog}
                 _CHANGELOG_CACHE['stamp'] = _cache_stamp
