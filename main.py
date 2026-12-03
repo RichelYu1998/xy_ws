@@ -11753,6 +11753,8 @@ _EF_FORMULA_ROW_REF_RE = re.compile(r'(\$?[A-Z]{1,3}\$?)(\d+)')
 _EF_ERROR_TEXT_RE = re.compile(
     r'^#(?:REF|N/A|VALUE|DIV/0|NAME|NUM|NULL|SPILL|CALC|GETTING_DATA)', re.IGNORECASE
 )
+_EF_SUBTOTAL_RE = re.compile(r'SUBTOTAL\(\s*(\d{1,3})\s*[,;]', re.IGNORECASE)
+_EF_VLOOKUP_RE = re.compile(r'VLOOKUP\s*\(', re.IGNORECASE)
 _EF_INDEX_SHEET = '商品索引'
 _EF_SKIP_SHEETS = ('大于600微购商城',)
 _EF_TIME_FORMAT = 'yyyy"年"mm"月"dd"日"'
@@ -12206,6 +12208,89 @@ def _ef_is_formula(value) -> bool:
 def _ef_is_error_value(value) -> bool:
     """单元格值本身是 Excel 错误文本（#REF! / #N/A / #VALUE! / #DIV/0! 等）"""
     return isinstance(value, str) and bool(_EF_ERROR_TEXT_RE.match(value.strip()))
+
+
+def _ef_subtotal_fix(value):
+    """SUBTOTAL 函数号只允许 1-11 或 101-111，越界（如 203）Excel 必定算成 #VALUE!；
+    命中则返回把函数号改成合法值后的公式，未命中返回 None"""
+    if not isinstance(value, str) or not value.startswith('='):
+        return None
+    if 'SUBTOTAL(' not in value.upper():
+        return None
+    match = _EF_SUBTOTAL_RE.search(value)
+    if not match:
+        return None
+    number = int(match.group(1))
+    if 1 <= number <= 11 or 101 <= number <= 111:
+        return None
+    if 201 <= number <= 211:
+        fixed = number - 100
+    elif 0 < number % 100 <= 11:
+        fixed = number % 100
+    else:
+        fixed = 109
+    start, end = match.span(1)
+    return value[:start] + str(fixed) + value[end:]
+
+
+def _ef_split_args(formula: str, start: int) -> list:
+    """从 start（左括号后一位）按顶层逗号切分参数，返回 [(文本, 起, 止), ...]；
+    括号不闭合返回空列表，引号内的逗号与括号不算分隔符"""
+    items = []
+    depth = 0
+    seg_start = start
+    index = start
+    while index < len(formula):
+        char = formula[index]
+        if char == '"':
+            index += 1
+            while index < len(formula) and formula[index] != '"':
+                index += 1
+            index += 1
+            continue
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            if depth == 0:
+                items.append((formula[seg_start:index], seg_start, index))
+                return items
+            depth -= 1
+        elif char == ',' and depth == 0:
+            items.append((formula[seg_start:index], seg_start, index))
+            seg_start = index + 1
+        index += 1
+    return []
+
+
+def _ef_range_column_count(reference: str) -> int:
+    """解析 A2:C10 / $A$2:$C$10 这类区域，返回列数；解析不出返回 0"""
+    from openpyxl.utils import column_index_from_string
+    ref = str(reference or '').strip().replace('$', '')
+    match = re.match(r'^([A-Za-z]{1,3})(\d+)?(?::([A-Za-z]{1,3})(\d+)?)?$', ref)
+    if not match:
+        return 0
+    first = column_index_from_string(match.group(1).upper())
+    last = column_index_from_string(match.group(3).upper()) if match.group(3) else first
+    return abs(last - first) + 1
+
+
+def _ef_vlookup_index_fix(value):
+    """VLOOKUP 第三参数必须是列序号，写成文本（如 "非凡大师"）Excel 必定 #VALUE!；
+    命中则按查找区域的列数改写为数字，未命中返回 None"""
+    if not isinstance(value, str) or not value.startswith('='):
+        return None
+    match = _EF_VLOOKUP_RE.search(value)
+    if not match:
+        return None
+    args = _ef_split_args(value, match.end())
+    if len(args) != 4:
+        return None
+    text, start, end = args[2]
+    third = text.strip()
+    if not (third.startswith('"') and third.endswith('"')):
+        return None
+    columns = _ef_range_column_count(args[1][0])
+    return value[:start] + text.replace(third, str(columns or 3), 1) + value[end:]
 
 
 _EF_BARE_REF_RE = re.compile(r'^=\$?[A-Z]{1,3}\$?(\d+)$')
@@ -12757,6 +12842,8 @@ def _ef_is_bad_cell(ws, cell, header, block, cached_errors: set) -> bool:
         return False
     if '#REF' in value.upper():
         return True
+    if _ef_subtotal_fix(value) or _ef_vlookup_index_fix(value):
+        return True
     if header is None or block is None:
         return False
     scope = _ef_cell_scope(block, cell.row)
@@ -12849,7 +12936,11 @@ def _ef_global_ref_repair(ws, records: dict, dry_run: bool, cached: dict,
             record = _ef_row_record(ws, cell.row, serial_column, records, row_keys) if block else None
             target = None
             source = None
-            if header in _EF_FORMULA_HEADERS and block and '售价' in block['colmap']:
+            subtotal_fixed = _ef_subtotal_fix(cell.value) or _ef_vlookup_index_fix(cell.value)
+            if subtotal_fixed:
+                target = subtotal_fixed
+                source = 'formula'
+            elif header in _EF_FORMULA_HEADERS and block and '售价' in block['colmap']:
                 target = _ef_profit_formula(header, cell.row, block['colmap'], scope)
                 source = 'formula'
             elif header == '时间' and block and '序列号' in block['colmap']:
@@ -12893,6 +12984,24 @@ def _ef_global_ref_repair(ws, records: dict, dry_run: bool, cached: dict,
             f' / 清空 {sources.get("cleared", 0)}）：{", ".join(cells[:10])}'
         )
     return repaired, cells
+
+
+def _ef_structural_repair(wb, dry_run: bool) -> int:
+    """结构性必错公式修复：SUBTOTAL 函数号越界（如 203）、VLOOKUP 第三参数写成文本，
+    这两类 Excel 无论数据如何都必定报错，与单元格是否在表格块内无关，所以所有工作表（含跳过表）
+    都修；其余自定义公式一律不碰"""
+    repaired = 0
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                fixed = _ef_subtotal_fix(cell.value) or _ef_vlookup_index_fix(cell.value)
+                if not fixed:
+                    continue
+                if not dry_run:
+                    cell.value = fixed
+                repaired += 1
+                _ef_log(f'[结构修复] {ws.title}!{cell.coordinate} 公式必报错，已改写为 {fixed[:60]}')
+    return repaired
 
 
 def _ef_count_error_cells(wb, cached_errors: set = None) -> int:
@@ -13025,6 +13134,8 @@ def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, t
         )
         stats['filled'] += fixed
 
+    stats['filled'] += _ef_structural_repair(wb, dry_run)
+
     if not dry_run and stats['filled']:
         for attempt in range(_EF_HEAL_ROUNDS):
             _ef_save_workbook(path, wb)
@@ -13040,6 +13151,7 @@ def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, t
                     ws, records, False, cached_values, cached_errors, row_keys
                 )
                 healed += fixed
+            healed += _ef_structural_repair(wb, False)
             stats['filled'] += healed
             if not healed:
                 break
