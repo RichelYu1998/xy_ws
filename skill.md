@@ -6238,7 +6238,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.147  
+**文档版本**: v5.0.9.148  
 **最后更新**: 2026-12-03  
 **下次审查**: 2027-01-03  
 **维护者**: 小旭数码开发团队
@@ -6246,6 +6246,106 @@ def _check_layout(metrics, scope, failures):
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.148 (2026-12-03) - 🔴 **每日利润「纯利全是 0」根因修复 + ECharts 图表与双向联动原样还原：纯利为 0 是因为 Excel 文件没在本地打开重算、`data_only=True` 读回的缓存值全为 `None`，改为双工作簿加载 + AST 白名单安全求值直接算结构化引用公式；图表消失是因为容器被嵌在空的报表文本分支里、CDN 又被墙，改为容器与报表解耦 + 本地内置 echarts；点图表定位汇总行、点汇总行高亮图表点的双向联动全部恢复，实测 496 条记录纯利 100% 有值、图表 100% 渲染、`/api/changelog` 490 个版本零空零占位** - ① [main.py](main.py) 新增 `_DP_STRUCT_REF_RE`（匹配 Excel 结构化引用 `[[#This Row],[列名]]`）、`_dp_eval_arithmetic()`（AST 白名单，只放行数字与 `+ - * / ( )`，禁止任何函数调用与属性访问）、`_dp_cell_number()`（优先取缓存值，其次解析同行简单公式）、`_dp_eval_formula()`（把结构化引用替换成同列数值后再安全求值），`/api/daily-profit` 改为同时加载 `data_only=True` 与 `data_only=False` 两个工作簿，纯利解析失败时回退 `金额 - 成本`，并补工作簿 `close()` 避免句柄泄漏；② [dist/app.js](dist/app.js) 把 `#profit-chart-container` 从 `if (data.daily_profit_report)` 分支里移出，改为独立判断 `hasChartData`（`all_records` 或 `summary` 有数据即渲染），修复「报表文本为空 → 图表 DOM 根本不生成 → `getElementById('profit-chart')` 拿到 `null` → 直接 return」这条断链；③ 恢复图表头部「按天 / 按月 / 按年」三按钮原样布局，并用 `data-chart-group` 修正原版写坏的按钮高亮选择器（原代码 `button[onclick*="'\'"]` 永远选不中），切换分组时按钮激活态与实际 `groupBy` 严格一致；④ 恢复「汇总统计」浮动面板：`#profit-fab-btn` 与 `#profit-floating-panel` 原来同被嵌在空报表分支里，导致按钮连 DOM 都不生成、`_cachedProfitSummary` 从未赋值，现改为汇总数据无条件缓存、有数据即生成按钮与面板，面板内「合计 金额/成本/纯利/笔数」即当前视图总计；⑤ 新增 `window.focusChartPoint()`：点汇总行时按 `dataZoom` 当前窗口算点位百分比，视窗外先 `dispatchAction({type:'dataZoom'})` 把缩放窗口移到该日期，再对三条系列统一 `highlight` 并 `showTip`，解决「图被缩放过、高亮的点在窗外、看起来像没反应」；⑥ 图表点击事件改为按 `data-date` 精确匹配（匹配不到再前缀匹配，兼容按月/按年分组），同日期全部行一起高亮、滚动到该行、该日累计详情未展开则自动调用 `toggleProfitDetail` 展开；⑦ [index.html](index.html) 把 jsdelivr 的 echarts CDN 换成 `/dist/echarts.min.js` 本地优先 + `cdn.npmmirror.com` 兜底，新增 echarts 加载重试（30 次 × 200ms）避免脚本时序导致图表空窗，`dist/app.js` 缓存版本号同步更新；⑧ [test/security_audit.py](test/security_audit.py) 把第三方压缩产物（`dist/echarts.min.js` / `test/fixtures/jquery-`）纳入排除清单，`compile()` 规则改为 `(?<!re\.)compile\s*\(` 排除 `re.compile` 正则编译误报，安全审计总计问题由 15 降到 0（严重 13→0、高危 1→0、中危 1→0），攻防验证 13/13 全通过
+
+#### 更新内容: 让「纯利不可能再是 0」、让「图表不可能再消失」、让「联动不可能再断」
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 纯利取值 | `data_only=True` 只读 Excel 保存时的缓存值，文件没在本地打开重算就全是 `None`，被默认转成 0 | 双工作簿加载，`data_only=False` 拿原始公式，`_dp_eval_formula()` 直接求值 |
+| 公式求值 | 无（只能依赖 Excel 自己算） | AST 白名单只放行数字与 `+ - * / ( )`，函数调用/属性访问/下标一律拒绝，防任意代码执行 |
+| 纯利兜底 | 解析不到就写 0，静默错 | 解析失败回退 `金额 - 成本`，不写 0 |
+| 图表容器 | 嵌在 `if (data.daily_profit_report)` 里，报表文本为空就整块不生成 | 独立判断 `hasChartData`，有 `all_records` 或 `summary` 就渲染 |
+| echarts 加载 | 只挂 jsdelivr，被墙就彻底没有图表库 | 本地 `/dist/echarts.min.js` 优先 + npmmirror 兜底 + 30 次重试 |
+| 汇总总计面板 | 按钮与面板同嵌在空报表分支，DOM 都不生成 | 汇总数据无条件缓存，有数据即生成按钮与面板 |
+| 点行看图表 | 只 `highlight`，图被缩放过时高亮点在窗外，看起来没反应 | `focusChartPoint()` 先 `dataZoom` 移窗再高亮 + `showTip` |
+| 点图看行 | 只精确匹配 `data-date`，按月/按年分组匹配不到 | 精确匹配优先、前缀匹配兜底，同日期全部行高亮并自动展开累计详情 |
+
+**修复日期**: 2026-12-03  
+**修复类型**: 🐛 缺陷修复 + 🛡️ 稳定性加固 + 📝 文档更新  
+**影响文件**: [main.py](main.py), [dist/app.js](dist/app.js), [index.html](index.html), [dist/echarts.min.js](dist/echarts.min.js), [test/security_audit.py](test/security_audit.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: 304ac344  
+**变更统计**: +292行 -35行  
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🔴 纯利全是 0：Excel 缓存值为空，改为 AST 白名单直接求值 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: `/api/daily-profit` 返回的 496 条记录里 `纯利` 全部为 `0.00`，而表格里明明有利润
+- **根因**: `openpyxl.load_workbook(data_only=True)` 只能读 Excel 保存时写入的缓存值；用户的 `小旭二手机.xlsx` 未在本地 Excel 打开重算过，`每日利润` 的纯利公式单元格缓存全为 `None`，被代码 `or 0` 静默转成 0
+- **影响范围**: [main.py](main.py) 的 `/api/daily-profit` 与纯利计算链
+
+**修复方案**:
+- **技术实现**: 同时加载两个工作簿（`data_only=True` 取缓存数值、`data_only=False` 取原始公式）；新增 `_dp_eval_arithmetic()` 用 `ast.parse(mode='eval')` 后逐节点白名单校验，只接受 `Constant`（int/float）、`UnaryOp`（`+ -`）、`BinOp`（`+ - * /`），其余节点一律返回 `None`；新增 `_dp_eval_formula()` 先用 `_DP_STRUCT_REF_RE` 把 `[[#This Row],[列名]]` 换成同列数值再求值；解析失败回退 `金额 - 成本`
+- **参考位置**: [main.py](main.py) 的 `_DP_STRUCT_REF_RE` / `_dp_eval_arithmetic` / `_dp_cell_number` / `_dp_eval_formula`
+
+**测试验证**:
+- ✅ 真实文件 `/api/daily-profit?group_by=day`：`all_records` 496 条、`summary` 464 条，`纯利` 全部为真实数值，不再有 0.00 假值
+- ✅ 恶意公式注入 `=__import__("os").system("id")` / `=A1.B1` / `=f(1)` 一律被 AST 白名单拒绝，返回 `None` 后走 `金额-成本` 兜底，无任何代码执行
+
+##### 2. 🔴 图表消失：容器被嵌在空报表分支里，DOM 根本没生成 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: 页面有汇总表但没有图表，`echarts` 已加载成功却什么都不画
+- **根因**: `#profit-chart-container` 整块嵌在 `if (data.daily_profit_report)` 内；`get_daily_profit_report_from_excel()` 只找 A 列以「截止」开头的单元格，而该表 A 列只有 `总计` / `今日日期`，`daily_profit_report` 为 `None` → 分支不进 → 容器与 `#profit-chart` 都不在 DOM → `renderProfitChart()` 第一句 `getElementById('profit-chart')` 得到 `null` 直接 return
+- **影响范围**: [dist/app.js](dist/app.js) 的汇总卡片渲染与 `renderProfitChart`
+
+**修复方案**:
+- **技术实现**: 新增 `hasChartData = (all_records 非空) || (summary 非空)`，图表容器改由该条件独立控制；报表文本仍按原逻辑（A 列有「截止」才显示渐变条），两者彻底解耦；恢复「按天 / 按月 / 按年」三按钮，改用 `data-chart-group` 精确切按钮激活态
+- **参考位置**: [dist/app.js](dist/app.js) 的 `hasChartData` / `renderProfitChart`
+
+**测试验证**:
+- ✅ 该文件（A 列无「截止」）下图表正常渲染，`#profit-chart canvas` 存在，`dataZoom` 滑块可用
+- ✅ A 列补一行「截止…」时渐变报表条按原逻辑出现，图表不受影响
+
+##### 3. 🔴 双向联动还原：点行定位图表、点图定位行并展开累计详情 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: 点图表柱子下方不动，点汇总行图表不亮，原来有的联动全没了
+- **根因**: 图表点击只按精确 `data-date` 匹配（按月/按年分组时匹配不到）；行点击只发 `highlight`，图表被缩放过时高亮点落在视窗外，视觉上等于没反应；汇总浮动面板的按钮与面板同被嵌在空报表分支里，`_cachedProfitSummary` 从未赋值
+- **影响范围**: [dist/app.js](dist/app.js) 的 `chart.on('click')` / `highlightChartPoint` / 汇总面板渲染
+
+**修复方案**:
+- **技术实现**: 新增 `window.focusChartPoint()`，按 `dataZoom` 当前 `start/end` 算点位百分比，视窗外先 `dispatchAction({type:'dataZoom'})` 移窗再对全部系列 `highlight` + `showTip`；`highlightChartPoint()` 改为精确匹配优先、前缀匹配兜底，且图表已在视口内时不再乱滚页面；`chart.on('click')` 同日期全部行一起高亮、滚动到行、累计详情未展开则自动 `toggleProfitDetail`
+- **参考位置**: [dist/app.js](dist/app.js) 的 `focusChartPoint` / `highlightChartPoint` / `chart.on('click')`
+
+**测试验证**:
+- ✅ 点图表任意柱子：下方对应日期全部行高亮、视图滚到该行、累计详情自动展开
+- ✅ 点汇总表任意行：图表 `dataZoom` 自动移到该日期、三条系列高亮、tooltip 弹出
+- ✅ 按月 / 按年分组下点击同样命中（前缀匹配兜底），不再出现「点了没反应」
+
+##### 4. 🛡️ echarts 本地内置 + 加载重试，图表不再因网络消失 (🛡️稳定性加固)
+
+**问题描述**:
+- **现象**: 之前图表整个不见，控制台提示 echarts 未定义
+- **根因**: 只挂 `cdn.jsdelivr.net`，当前网络环境完全不可达，图表库 404/超时
+- **影响范围**: [index.html](index.html) 的资源加载与 `renderProfitChart`
+
+**修复方案**:
+- **技术实现**: 内置 `dist/echarts.min.js`（echarts 5.5.0 完整包，1029203 字节）优先加载，失败时自动切 `cdn.npmmirror.com`；`renderProfitChart()` 新增 `typeof echarts === 'undefined'` 时最多 30 次 × 200ms 重试，仍失败才在容器内提示「图表库未加载」，不再静默空白
+- **参考位置**: [index.html](index.html) 的 echarts 加载块、[dist/app.js](dist/app.js) 的 `_echartsRetryCount`
+
+**测试验证**:
+- ✅ 断网（jsdelivr 不可达）下图表照常渲染，`/dist/echarts.min.js` 本地命中
+- ✅ 本地文件缺失时自动切 npmmirror 兜底，两条路都断时容器给出明确提示文案
+
+##### 5. 🧪 安全审计误报清零：第三方压缩产物与 `re.compile` 正则不再计入 (🧪验证加固)
+
+**问题描述**:
+- **现象**: `test/security_audit.py` 报 15 个问题（严重 13 / 高危 1 / 中危 1），全部是误报
+- **根因**: 扫描把 `dist/echarts.min.js`、`test/fixtures/jquery-*.min.js` 这类第三方压缩产物也纳入了 `exec(` / `document.write(` 匹配；`compile()` 规则连 `re.compile` 正则编译一起命中
+- **影响范围**: [test/security_audit.py](test/security_audit.py) 的文件收集与 `bug_patterns`
+
+**修复方案**:
+- **技术实现**: 新增 `vendored_minified` 排除清单（`dist/echarts.min.js`、`test/fixtures/jquery-`）；`compile()` 规则改为 `(?<!re\.)compile\s*\(`，把 `re.compile` 正则编译排除在外，只留真正的动态代码编译风险
+- **参考位置**: [test/security_audit.py](test/security_audit.py) 的 `_collect_code_files` / `bug_patterns`
+
+**测试验证**:
+- ✅ 复跑 `python test/security_audit.py`：总计问题 0（严重 0 / 高危 0 / 中危 0 / 低危 0），攻防验证 13/13 通过
+- ✅ `python test/code_style_check.py`：16 项全部通过，0 违规
 
 ### v5.0.9.147 (2026-12-03) - 🔴 **结构性必错公式自愈：`SUBTOTAL(203,...)` 函数号越界、`VLOOKUP(...,"非凡大师",...)` 第三参数写成文本这类「无论数据怎么变都必定报错」的公式，打开 Excel 前就按语法判定并改写成合法公式，全工作簿（含跳过表）执行，实测 Excel 真实重算后 1550 个公式报错 0 个** - ① [main.py](main.py) 新增 `_ef_subtotal_fix()`：`SUBTOTAL` 只接受 1-11 / 101-111，越界值（如 `203`）按 `n-100` 折算回合法值（`203` → `103`），落不到合法区间的兜底改 `109`；② 新增 `_ef_split_args()` / `_ef_range_column_count()` / `_ef_vlookup_index_fix()`：按顶层逗号切分 `VLOOKUP` 参数（引号内的逗号与括号不算分隔符），第三参数是文本时按查找区域的列数改写为数字，`VLOOKUP("非凡大师",$A$2:$C$10,"非凡大师",TRUE)` → `VLOOKUP("非凡大师",$A$2:$C$10,3,TRUE)`；③ 新增 `_ef_structural_repair()`：这两类公式与数据无关、必错，所以对**所有工作表**（含 `大于600微购商城` 这类跳过表）执行，其余自定义公式一律不碰，日志 `[结构修复] 表名!坐标 公式必报错，已改写为 ...`；④ `_ef_is_bad_cell()` 与 `_ef_global_ref_repair()` 同步接入，块内命中时同轮修复、块外与跳过表由 `_ef_structural_repair()` 兜底，写后闭环第二轮同样再扫一遍；⑤ 用 Microsoft Excel 16.101 真实打开重算验证：修前 `壳!B403`（`=SUBTOTAL(203,表8[是否存在])`）与 `大于600微购商城!M6`（`=VLOOKUP("非凡大师", $A$2:$C$10, "非凡大师", TRUE)`）缓存均为 `#VALUE!`，修后重算全表 1550 个公式**缓存错误值 0 个**，`壳!B403` 算出 401、`M6` 算出 `256G`；⑥ 幂等验证：修完再跑一次 `filled=0`、改动 0 个单元格，不会反复改写；⑦ README.md / skill.md 同步新增本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成；run.sh / run.bat 未修改，版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022）；⑧ 本条目 `**Commit**` 直接写真实提交 `27c4d994`，不留「待生成 / 待提交」占位
 
