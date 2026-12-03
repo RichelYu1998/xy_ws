@@ -11748,7 +11748,11 @@ _EF_HEADERS = (
     '手续费', '实际到手', '预计利润', '备注', '时间', '商品描述', '状态',
 )
 _EF_FORMULA_HEADERS = ('手续费', '实际到手', '预计利润')
+_EF_NEIGHBOR_HEADERS = ('名称', '时间', '备注') + _EF_FORMULA_HEADERS
 _EF_FORMULA_ROW_REF_RE = re.compile(r'(\$?[A-Z]{1,3}\$?)(\d+)')
+_EF_ERROR_TEXT_RE = re.compile(
+    r'^#(?:REF|N/A|VALUE|DIV/0|NAME|NUM|NULL|SPILL|CALC|GETTING_DATA)', re.IGNORECASE
+)
 _EF_INDEX_SHEET = '商品索引'
 _EF_SKIP_SHEETS = ('大于600微购商城',)
 _EF_TIME_FORMAT = 'yyyy"年"mm"月"dd"日"'
@@ -12199,6 +12203,11 @@ def _ef_is_formula(value) -> bool:
     return isinstance(value, str) and value.startswith('=')
 
 
+def _ef_is_error_value(value) -> bool:
+    """单元格值本身是 Excel 错误文本（#REF! / #N/A / #VALUE! / #DIV/0! 等）"""
+    return isinstance(value, str) and bool(_EF_ERROR_TEXT_RE.match(value.strip()))
+
+
 _EF_BARE_REF_RE = re.compile(r'^=\$?[A-Z]{1,3}\$?(\d+)$')
 _EF_THIS_ROW_REF_RE = re.compile(r'([^\s\[\]()+\-*/,&:=\"\']+)\[\[#This Row\]')
 
@@ -12396,7 +12405,8 @@ def _ef_prefill_blank_row(ws, row: int, colmap: dict, table_scope, dry_run: bool
             return 0, prefill_stop
     if label:
         canonical = _ef_name_formula(row, colmap, table_scope, label)
-    elif _ef_is_blank(current_name) or (_ef_is_formula(current_name) and 'IDX_名称' in current_name):
+    elif _ef_is_blank(current_name) or _ef_is_error_value(current_name) \
+            or (_ef_is_formula(current_name) and 'IDX_名称' in current_name):
         canonical = _ef_name_formula(row, colmap, table_scope)
     else:
         return 0, prefill_stop
@@ -12499,6 +12509,8 @@ def _ef_data_row_cells(ws, row: int, colmap: dict, table_scope, record: dict, ct
                         _ef_fix_number_format(cell, header)
                     filled += 1
             continue
+        if _ef_is_error_value(current):
+            current = None
         if header == '时间':
             if not (ctx['is_new'] or ctx['changed'] or ctx['pending_write']) \
                     and not _ef_is_blank(current):
@@ -12554,7 +12566,14 @@ def _ef_fill_sheet(ws, block: dict, records: dict, dry_run: bool, today,
     end_row = max(block['last_row'], prefill_limit)
     prefill_stop = False
     for row in range(block['first_row'], end_row + 1):
-        serial = ws.cell(row=row, column=colmap['序列号']).value
+        serial_cell = ws.cell(row=row, column=colmap['序列号'])
+        serial = serial_cell.value
+        if _ef_is_error_value(serial):
+            recovered = _ef_state_serial_key({ws.title: prev_rows}, ws.title, row)
+            if recovered:
+                if not dry_run:
+                    serial_cell.value = recovered
+                serial = recovered
         table_scope = table if (table and row <= table_stop) else None
         name_column = colmap.get('名称')
         if _ef_is_blank(serial):
@@ -12573,6 +12592,8 @@ def _ef_fill_sheet(ws, block: dict, records: dict, dry_run: bool, today,
         record = records.get(key)
         if not record:
             unmatched.append(str(serial))
+            if isinstance(prev_rows.get(str(row)), dict):
+                sheet_state[str(row)] = prev_rows[str(row)]
             continue
         matched += 1
         ctx = _ef_data_row_context(ws, row, colmap, key, prev_rows, cached_dates, today)
@@ -12635,7 +12656,7 @@ def _ef_repair_stale_formulas(ws, block: dict, dry_run: bool) -> int:
 
 
 def _ef_count_ref_formulas(wb) -> int:
-    """全表体检：统计仍含 #REF 的公式个数，作为「绝不出现 #REF」的写后自证"""
+    """全表体检：统计仍含 #REF 的公式个数（旧版仅查 #REF 的窄口径，保留供兼容调用）"""
     count = 0
     for ws in wb.worksheets:
         if ws.title == _EF_INDEX_SHEET:
@@ -12670,6 +12691,8 @@ def _ef_neighbor_formula(ws, cell, block):
             value = ws.cell(row=row, column=cell.column).value
             if not _ef_is_formula(value) or _ef_is_broken_formula(value, table):
                 continue
+            if 'SUBTOTAL(' in value.upper():
+                continue
             if '[[#This Row]]' in value:
                 return value
             return _ef_shift_formula_rows(value, cell.row - row)
@@ -12698,61 +12721,196 @@ def _ef_load_cached_values(path: Path) -> dict:
     return values
 
 
-def _ef_global_ref_repair(ws, dry_run: bool, cached: dict) -> tuple:
-    """全表兜底自愈：任何单元格只要含 #REF 就当场重写，不看它是否落在已识别的表格块内。
-    优先用本列规范模板；列已被删除则借同列最近的有效公式；实在救不回来就用缓存结果值顶替"""
-    from openpyxl.cell.cell import MergedCell
-    blocks = _ef_detect_blocks(ws)
+def _ef_load_cached_errors(path: Path) -> set:
+    """读取最后一次保存时显示为错误值（#REF! / #N/A / #VALUE! 等）的单元格坐标"""
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True)
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('缓存错误值读取失败，报错自愈将只依赖公式文本扫描', exc)
+        return set()
+    errors = set()
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET:
+            continue
+        for row in ws.iter_rows():
+            for cell in row:
+                if _ef_is_error_value(cell.value):
+                    errors.add((ws.title, cell.row, cell.column))
+    return errors
+
+
+def _ef_cell_scope(block, row: int):
+    """该行是否落在表格块内：在块内返回表名，表外返回 None"""
+    if not block:
+        return None
+    stop = block.get('table_last_row') or block['last_row']
+    return block.get('table') if row <= stop else None
+
+
+def _ef_is_bad_cell(ws, cell, header, block, cached_errors: set) -> bool:
+    """单元格是否处于报错状态：错误值文本 / 含 #REF 公式 / 跨表或表外 [#This Row] / 锚点错行。
+    只对已识别表格块内的列做结构校验；块外与未纳管工作表只认错误值与 #REF，避免误改别人的公式"""
+    value = cell.value
+    if _ef_is_error_value(value):
+        return True
+    if not _ef_is_formula(value):
+        return False
+    if '#REF' in value.upper():
+        return True
+    if header is None or block is None:
+        return False
+    scope = _ef_cell_scope(block, cell.row)
+    if _ef_is_broken_formula(value, scope):
+        return True
+    if scope is None and '[[#This Row]]' in value:
+        return True
+    if header in _EF_FORMULA_HEADERS and _ef_is_stale_profit_formula(value, cell.row):
+        return True
+    return (ws.title, cell.row, cell.column) in cached_errors
+
+
+def _ef_record_value(header, record) -> object:
+    """数据列取值：JSON / 商品索引构建的记录是唯一标准"""
+    if not record or not header:
+        return None
+    return record.get(header)
+
+
+def _ef_header_map(blocks: list) -> dict:
+    """列号 → 表头名，多块共用同一列时取第一个块的表头"""
     colmap = {}
-    block_of_column = {}
     for block in blocks:
         for header, column in block['colmap'].items():
             colmap.setdefault(column, header)
-            block_of_column.setdefault(column, block)
-    repaired = 0
-    replaced = 0
-    cleared = 0
+    return colmap
+
+
+def _ef_cell_block(blocks: list, column: int, row: int):
+    """优先取包含该行且含该列的表块，其次退回含该列的任意表块"""
+    for block in blocks:
+        if block['header_row'] < row <= block['last_row'] and column in block['colmap'].values():
+            return block
+    for block in blocks:
+        if column in block['colmap'].values():
+            return block
+    return None
+
+
+def _ef_state_serial_key(row_keys: dict, title: str, row: int) -> str:
+    """从状态文件记录的「行 → 序列号」里取回该行的序列号，序列号单元格本身报错时靠它认行"""
+    entry = (row_keys or {}).get(title, {}).get(str(row))
+    if isinstance(entry, dict):
+        entry = entry.get('k')
+    return str(entry or '').strip()
+
+
+def _ef_row_record(ws, row: int, serial_column, records: dict, row_keys: dict):
+    """认行取记录：序列号单元格正常时按它查，序列号本身报错/为空时回退状态文件记录的序列号"""
+    serial = None
+    if serial_column:
+        value = ws.cell(row=row, column=serial_column).value
+        if not _ef_is_blank(value) and not _ef_is_error_value(value):
+            serial = value
+    if serial is not None:
+        record = records.get(_ef_serial_key(serial))
+        if record:
+            return record
+    key = _ef_state_serial_key(row_keys, ws.title, row)
+    if key:
+        return records.get(key) or records.get(_ef_serial_key(key))
+    return None
+
+
+def _ef_global_ref_repair(ws, records: dict, dry_run: bool, cached: dict,
+                          cached_errors: set = None, row_keys: dict = None) -> tuple:
+    """全表兜底自愈：所有列所有行只要报错就当场修到有值，不看它是否落在已识别的表格块内。
+    数据列以 JSON 记录为唯一标准重填；公式列重写规范公式；列已被删则借同列有效公式；
+    实在无源可用才退回最后一次计算结果，最后才清空。修好的坐标从 cached_errors 移除，避免重复修"""
+    from openpyxl.cell.cell import MergedCell
+    cached_errors = cached_errors if cached_errors is not None else set()
+    blocks = _ef_detect_blocks(ws)
+    colmap = _ef_header_map(blocks)
+    serial_column = None
+    for block in blocks:
+        if '序列号' in block['colmap']:
+            serial_column = block['colmap']['序列号']
+            break
+    sources = {'json': 0, 'formula': 0, 'cached': 0, 'cleared': 0}
     cells = []
     for row in ws.iter_rows():
         for cell in row:
             if isinstance(cell, MergedCell):
                 continue
-            value = cell.value
-            if not _ef_is_formula(value) or '#REF' not in value.upper():
-                continue
             header = colmap.get(cell.column)
-            block = block_of_column.get(cell.column)
-            canonical = None
-            if header and block:
-                table_stop = block.get('table_last_row') or block['last_row']
-                scope = block.get('table') if cell.row <= table_stop else None
-                has_serial = '序列号' in block['colmap']
-                if header == '名称' and has_serial:
-                    canonical = _ef_name_formula(cell.row, block['colmap'], scope, _ef_label_from_formula(value))
-                elif header == '时间' and has_serial:
-                    canonical = _ef_time_formula(cell.row, block['colmap'], scope)
-                elif header in _EF_FORMULA_HEADERS and '售价' in block['colmap']:
-                    canonical = _ef_profit_formula(header, cell.row, block['colmap'], scope)
-            if canonical is None:
-                canonical = _ef_neighbor_formula(ws, cell, block)
-            if canonical is None:
-                canonical = cached.get((ws.title, cell.row, cell.column))
-                if canonical is None:
-                    canonical = ''
-                    cleared += 1
-                else:
-                    replaced += 1
+            block = _ef_cell_block(blocks, cell.column, cell.row)
+            if not _ef_is_bad_cell(ws, cell, header, block, cached_errors):
+                continue
+            scope = _ef_cell_scope(block, cell.row)
+            record = _ef_row_record(ws, cell.row, serial_column, records, row_keys) if block else None
+            target = None
+            source = None
+            if header in _EF_FORMULA_HEADERS and block and '售价' in block['colmap']:
+                target = _ef_profit_formula(header, cell.row, block['colmap'], scope)
+                source = 'formula'
+            elif header == '时间' and block and '序列号' in block['colmap']:
+                target = _ef_time_formula(cell.row, block['colmap'], scope)
+                source = 'formula'
+            elif header == '名称' and block and '序列号' in block['colmap']:
+                target = _ef_name_formula(cell.row, block['colmap'], scope,
+                                          _ef_label_from_formula(cell.value))
+                source = 'formula'
+            elif header == '序列号' and record:
+                target = _ef_record_value(header, record) or _ef_state_serial_key(
+                    row_keys, ws.title, cell.row
+                )
+                source = 'json'
+            else:
+                target = _ef_record_value(header, record)
+                source = 'json'
+            if target in (None, ''):
+                target = cached.get((ws.title, cell.row, cell.column))
+                source = 'cached'
+            if target in (None, '') and (header is None or header in _EF_NEIGHBOR_HEADERS):
+                target = _ef_neighbor_formula(ws, cell, block)
+                source = 'neighbor'
+            if target in (None, ''):
+                target = ''
+                source = 'cleared'
             if not dry_run:
-                cell.value = canonical
-                if isinstance(canonical, str) and canonical.startswith('='):
+                cell.value = target
+                if isinstance(target, str) and target.startswith('='):
                     _ef_fix_number_format(cell, header or '')
-            repaired += 1
+            sources.setdefault(source, 0)
+            sources[source] += 1
+            cached_errors.discard((ws.title, cell.row, cell.column))
             cells.append(f'{ws.title}!{cell.coordinate}')
-    if replaced:
-        _ef_log(f'[自愈] {ws.title} 有 {replaced} 个公式无法重建，已用最后一次计算结果顶替')
-    if cleared:
-        _ef_log(f'[自愈] {ws.title} 有 {cleared} 个公式既无模板也无缓存，已清空失效单元格')
+    repaired = sum(sources.values())
+    if repaired:
+        _ef_log(
+            f'[自愈] {ws.title} 修复 {repaired} 个报错单元格'
+            f'（JSON 重填 {sources.get("json", 0)} / 公式重写 {sources.get("formula", 0)}'
+            f' / 同列借模板 {sources.get("neighbor", 0)} / 缓存顶替 {sources.get("cached", 0)}'
+            f' / 清空 {sources.get("cleared", 0)}）：{", ".join(cells[:10])}'
+        )
     return repaired, cells
+
+
+def _ef_count_error_cells(wb, cached_errors: set = None) -> int:
+    """全表体检：统计仍处于报错状态的单元格数（错误值 / #REF 公式 / 跨表或表外 [#This Row]）"""
+    cached_errors = cached_errors or set()
+    count = 0
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET or _ef_is_skipped(ws.title):
+            continue
+        blocks = _ef_detect_blocks(ws)
+        colmap = _ef_header_map(blocks)
+        for row in ws.iter_rows():
+            for cell in row:
+                block = _ef_cell_block(blocks, cell.column, cell.row)
+                if _ef_is_bad_cell(ws, cell, colmap.get(cell.column), block, cached_errors):
+                    count += 1
+    return count
+
 
 
 def _ef_prune_orphan_formulas(ws, blocks: list, dry_run: bool) -> int:
@@ -12795,6 +12953,7 @@ def _ef_prune_orphan_formulas(ws, blocks: list, dry_run: bool) -> int:
 
 
 _EF_STATE_FILE = Path(PROJECT_DIR) / 'file' / 'excel_fill_state.json'
+_EF_HEAL_ROUNDS = 3
 
 
 _EF_PROBE_TIMEOUT = float(os.environ.get('EXCEL_FILL_PROBE_TIMEOUT', '8'))
@@ -12855,38 +13014,41 @@ def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, t
         pruned = _ef_prune_orphan_formulas(ws, blocks, dry_run)
         stats['filled'] += pruned
 
-    ref_before = 0 if dry_run else _ef_count_ref_formulas(wb)
-    if ref_before:
-        cached_values = _ef_load_cached_values(path)
-        for ws in wb.worksheets:
-            if ws.title == _EF_INDEX_SHEET:
-                continue
-            fixed, cells = _ef_global_ref_repair(ws, dry_run, cached_values)
-            if fixed:
-                stats['filled'] += fixed
-                _ef_log(f'[自愈] {ws.title} 当场修复 {fixed} 个 #REF 公式：{", ".join(cells[:10])}')
+    cached_values = {} if dry_run else _ef_load_cached_values(path)
+    cached_errors = set() if dry_run else _ef_load_cached_errors(path)
+    row_keys = prev_state if isinstance(prev_state, dict) else {}
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET or _ef_is_skipped(ws.title):
+            continue
+        fixed, _cells = _ef_global_ref_repair(
+            ws, records, dry_run, cached_values, cached_errors, row_keys
+        )
+        stats['filled'] += fixed
 
     if not dry_run and stats['filled']:
-        for attempt in range(3):
+        for attempt in range(_EF_HEAL_ROUNDS):
             _ef_save_workbook(path, wb)
-            ref_left = _ef_count_ref_formulas(wb)
-            if not ref_left:
+            error_left = _ef_count_error_cells(wb)
+            if not error_left:
                 break
-            _ef_log(f'[校验] {path.name} 写后仍有 {ref_left} 个 #REF 公式，第 {attempt + 1} 轮自愈')
-            cached_values = _ef_load_cached_values(path)
+            _ef_log(f'[校验] {path.name} 写后仍有 {error_left} 个报错单元格，第 {attempt + 1} 轮自愈')
+            healed = 0
             for ws in wb.worksheets:
-                if ws.title == _EF_INDEX_SHEET:
+                if ws.title == _EF_INDEX_SHEET or _ef_is_skipped(ws.title):
                     continue
-                fixed, cells = _ef_global_ref_repair(ws, False, cached_values)
-                if fixed:
-                    stats['filled'] += fixed
-                    _ef_log(f'[自愈] {ws.title} 兜底修复 {fixed} 个 #REF 公式：{", ".join(cells[:10])}')
-        ref_left = _ef_count_ref_formulas(wb)
-        stats['ref_remaining'] = ref_left
-        if ref_left:
-            _ef_log(f'[校验] {path.name} 仍有 {ref_left} 个 #REF 公式，已记录待人工确认')
+                fixed, _cells = _ef_global_ref_repair(
+                    ws, records, False, cached_values, cached_errors, row_keys
+                )
+                healed += fixed
+            stats['filled'] += healed
+            if not healed:
+                break
+        error_left = _ef_count_error_cells(wb)
+        stats['ref_remaining'] = error_left
+        if error_left:
+            _ef_log(f'[校验] {path.name} 仍有 {error_left} 个报错单元格，已记录待人工确认')
         else:
-            _ef_log(f'[校验] {path.name} 全表 #REF 公式 0 个')
+            _ef_log(f'[校验] {path.name} 全表报错单元格 0 个')
     if not dry_run:
         state = _ef_load_state()
         state[path.stem] = new_state
