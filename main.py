@@ -11748,6 +11748,7 @@ _EF_HEADERS = (
     '手续费', '实际到手', '预计利润', '备注', '时间', '商品描述', '状态',
 )
 _EF_FORMULA_HEADERS = ('手续费', '实际到手', '预计利润')
+_EF_FORMULA_ROW_REF_RE = re.compile(r'(\$?[A-Z]{1,3}\$?)(\d+)')
 _EF_INDEX_SHEET = '商品索引'
 _EF_SKIP_SHEETS = ('大于600微购商城',)
 _EF_TIME_FORMAT = 'yyyy"年"mm"月"dd"日"'
@@ -12647,6 +12648,113 @@ def _ef_count_ref_formulas(wb) -> int:
     return count
 
 
+def _ef_shift_formula_rows(value: str, delta: int) -> str:
+    """把公式里的裸行号整体平移，用于从别的行借公式模板时校正锚点"""
+    if not delta:
+        return value
+    return _EF_FORMULA_ROW_REF_RE.sub(
+        lambda match: f'{match.group(1)}{int(match.group(2)) + delta}', value
+    )
+
+
+def _ef_neighbor_formula(ws, cell, block):
+    """同列最近的有效公式借过来当模板：结构化引用原样复用，裸引用按行差平移"""
+    lo = block['first_row'] if block else 1
+    hi = max(block['last_row'], block.get('table_last_row') or block['last_row']) if block else ws.max_row
+    table = block.get('table') if block else None
+    span = max(cell.row - lo, hi - cell.row)
+    for delta in range(1, span + 1):
+        for row in (cell.row - delta, cell.row + delta):
+            if row < lo or row > hi:
+                continue
+            value = ws.cell(row=row, column=cell.column).value
+            if not _ef_is_formula(value) or _ef_is_broken_formula(value, table):
+                continue
+            if '[[#This Row]]' in value:
+                return value
+            return _ef_shift_formula_rows(value, cell.row - row)
+    return None
+
+
+def _ef_load_cached_values(path: Path) -> dict:
+    """读取最后一次成功计算的结果值：公式救不回来时用它顶替，绝不留 #REF"""
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True)
+    except Exception as exc:  # [HANDLED]
+        _swallow_exc('缓存值读取失败，公式自愈将退化为清空失效单元格', exc)
+        return {}
+    values = {}
+    for ws in wb.worksheets:
+        if ws.title == _EF_INDEX_SHEET:
+            continue
+        for row in ws.iter_rows():
+            for cell in row:
+                value = cell.value
+                if value is None:
+                    continue
+                if isinstance(value, str) and value.lstrip().startswith('#'):
+                    continue
+                values[(ws.title, cell.row, cell.column)] = value
+    return values
+
+
+def _ef_global_ref_repair(ws, dry_run: bool, cached: dict) -> tuple:
+    """全表兜底自愈：任何单元格只要含 #REF 就当场重写，不看它是否落在已识别的表格块内。
+    优先用本列规范模板；列已被删除则借同列最近的有效公式；实在救不回来就用缓存结果值顶替"""
+    from openpyxl.cell.cell import MergedCell
+    blocks = _ef_detect_blocks(ws)
+    colmap = {}
+    block_of_column = {}
+    for block in blocks:
+        for header, column in block['colmap'].items():
+            colmap.setdefault(column, header)
+            block_of_column.setdefault(column, block)
+    repaired = 0
+    replaced = 0
+    cleared = 0
+    cells = []
+    for row in ws.iter_rows():
+        for cell in row:
+            if isinstance(cell, MergedCell):
+                continue
+            value = cell.value
+            if not _ef_is_formula(value) or '#REF' not in value.upper():
+                continue
+            header = colmap.get(cell.column)
+            block = block_of_column.get(cell.column)
+            canonical = None
+            if header and block:
+                table_stop = block.get('table_last_row') or block['last_row']
+                scope = block.get('table') if cell.row <= table_stop else None
+                has_serial = '序列号' in block['colmap']
+                if header == '名称' and has_serial:
+                    canonical = _ef_name_formula(cell.row, block['colmap'], scope, _ef_label_from_formula(value))
+                elif header == '时间' and has_serial:
+                    canonical = _ef_time_formula(cell.row, block['colmap'], scope)
+                elif header in _EF_FORMULA_HEADERS and '售价' in block['colmap']:
+                    canonical = _ef_profit_formula(header, cell.row, block['colmap'], scope)
+            if canonical is None:
+                canonical = _ef_neighbor_formula(ws, cell, block)
+            if canonical is None:
+                canonical = cached.get((ws.title, cell.row, cell.column))
+                if canonical is None:
+                    canonical = ''
+                    cleared += 1
+                else:
+                    replaced += 1
+            if not dry_run:
+                cell.value = canonical
+                if isinstance(canonical, str) and canonical.startswith('='):
+                    _ef_fix_number_format(cell, header or '')
+            repaired += 1
+            cells.append(f'{ws.title}!{cell.coordinate}')
+    if replaced:
+        _ef_log(f'[自愈] {ws.title} 有 {replaced} 个公式无法重建，已用最后一次计算结果顶替')
+    if cleared:
+        _ef_log(f'[自愈] {ws.title} 有 {cleared} 个公式既无模板也无缓存，已清空失效单元格')
+    return repaired, cells
+
+
 def _ef_prune_orphan_formulas(ws, blocks: list, dry_run: bool) -> int:
     """清理表格下方远处遗留的孤儿查表公式，避免预置公式无限往下蔓延"""
     from openpyxl.cell.cell import MergedCell
@@ -12747,12 +12855,36 @@ def _ef_fill_workbook(path: Path, json_items: list, sync: bool, dry_run: bool, t
         pruned = _ef_prune_orphan_formulas(ws, blocks, dry_run)
         stats['filled'] += pruned
 
+    ref_before = 0 if dry_run else _ef_count_ref_formulas(wb)
+    if ref_before:
+        cached_values = _ef_load_cached_values(path)
+        for ws in wb.worksheets:
+            if ws.title == _EF_INDEX_SHEET:
+                continue
+            fixed, cells = _ef_global_ref_repair(ws, dry_run, cached_values)
+            if fixed:
+                stats['filled'] += fixed
+                _ef_log(f'[自愈] {ws.title} 当场修复 {fixed} 个 #REF 公式：{", ".join(cells[:10])}')
+
     if not dry_run and stats['filled']:
-        _ef_save_workbook(path, wb)
+        for attempt in range(3):
+            _ef_save_workbook(path, wb)
+            ref_left = _ef_count_ref_formulas(wb)
+            if not ref_left:
+                break
+            _ef_log(f'[校验] {path.name} 写后仍有 {ref_left} 个 #REF 公式，第 {attempt + 1} 轮自愈')
+            cached_values = _ef_load_cached_values(path)
+            for ws in wb.worksheets:
+                if ws.title == _EF_INDEX_SHEET:
+                    continue
+                fixed, cells = _ef_global_ref_repair(ws, False, cached_values)
+                if fixed:
+                    stats['filled'] += fixed
+                    _ef_log(f'[自愈] {ws.title} 兜底修复 {fixed} 个 #REF 公式：{", ".join(cells[:10])}')
         ref_left = _ef_count_ref_formulas(wb)
         stats['ref_remaining'] = ref_left
         if ref_left:
-            _ef_log(f'[校验] {path.name} 仍有 {ref_left} 个 #REF 公式，已触发公式体检')
+            _ef_log(f'[校验] {path.name} 仍有 {ref_left} 个 #REF 公式，已记录待人工确认')
         else:
             _ef_log(f'[校验] {path.name} 全表 #REF 公式 0 个')
     if not dry_run:
