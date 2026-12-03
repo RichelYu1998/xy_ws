@@ -6235,7 +6235,7 @@ def _check_layout(metrics, scope, failures):
 
 ## 🔄 最新更新
 
-### v5.0.9.144 (2026-12-03) - 🔴 **Excel `#REF!` 彻底根治 + `/api/changelog` 终局不变式：自动填充新增「失效判定 / 模板过滤 / 表内体检 / 写后自证」四道闸门，历史 `=#REF!` 与跨表 `[#This Row]`、错行裸引用全部重写为标准结构化引用，写后全表复核 `#REF` 公式 0 个；changelog 486 个版本空 `changes` 0 个、`待生成` 占位 0 个、`commit` 全为可核验真实哈希** - ① [main.py](main.py) 新增 `_ef_is_broken_formula()`：含 `#REF` 残留、或 `[#This Row]` 指向别的表（行不在该表内必然 `#REF`）即判失效，配套 `_ef_this_row_tables()` 用正则取出公式引用的表名集合；② 新增 `_ef_repair_stale_formulas()`：逐块扫描 名称 / 时间 / 手续费 / 实际到手 / 预计利润 五列，失效公式按规范模板重写（表内用 `表N[[#This Row]]`、表外用 `$列$行` 绝对引用）并同步校正数字格式；③ `_ef_formula_templates()` 增加失效过滤，跨表 `[#This Row]` 公式不再被当成模板复制，杜绝「一行坏公式扩散成整列」；④ 新增 `_ef_count_ref_formulas()` 写后自证：保存后全表统计 `#REF` 公式数量并写日志，0 个才算通过；⑤ `/api/changelog` 新增「终局不变式」：任何版本 `changes` 为空即按该版本真实元信息合成记录，`meta` 中任何占位符（`待生成` / `待补充` / `TBD` / 空串）按真实 Git 哈希、提交日期、改动文件与增删行数替换，并打印不变式校验日志；⑥ 真实表格 `小旭二手机.xlsx` 复跑实测：`[校验] 全表 #REF 公式 0 个`、跨表 `[#This Row]` 引用 0 个；⑦ run.bat / run.sh 本次未做任何修改，版本仍统一从 README 首条 `### vX.X.X` 读取，两脚本版本提取逻辑保持 1:1 同步（PY-CORE-022）；⑧ README.md / skill.md 新增 `PY-CORE-061` 零失效公式自愈范式（`001`~`060` 编号不位移，总计 61 个）并保持逐字节一致，skill.docx 由 skill.md 重新生成
+### v5.0.9.144 (2026-12-03) - 🔴 **Excel `#REF!` 彻底根治 + `/api/changelog` 终局不变式：自动填充新增「失效判定 / 模板过滤 / 表内体检 / 写后自证」四道闸门，历史 `=#REF!` 与跨表 `[#This Row]`、错行裸引用全部重写为标准结构化引用，写后全表复核 `#REF` 公式 0 个；changelog 487 个版本空 `changes` 0 个、`待生成` 占位 0 个、`commit` 全为可核验真实哈希** - ① [main.py](main.py) 新增 `_ef_is_broken_formula()`：含 `#REF` 残留、或 `[#This Row]` 指向别的表（行不在该表内必然 `#REF`）即判失效，配套 `_ef_this_row_tables()` 用正则取出公式引用的表名集合；② 新增 `_ef_repair_stale_formulas()`：逐块扫描 名称 / 时间 / 手续费 / 实际到手 / 预计利润 五列，失效公式按规范模板重写（表内用 `表N[[#This Row]]`、表外用 `$列$行` 绝对引用）并同步校正数字格式；③ `_ef_formula_templates()` 增加失效过滤，跨表 `[#This Row]` 公式不再被当成模板复制，杜绝「一行坏公式扩散成整列」；④ 新增 `_ef_count_ref_formulas()` 写后自证：保存后全表统计 `#REF` 公式数量并写日志，0 个才算通过；⑤ `/api/changelog` 新增「终局不变式」：任何版本 `changes` 为空即按该版本真实元信息合成记录，`meta` 中任何占位符（`待生成` / `待补充` / `TBD` / 空串）按真实 Git 哈希、提交日期、改动文件与增删行数替换，并打印不变式校验日志；⑥ 真实表格 `小旭二手机.xlsx` 复跑实测：`[校验] 全表 #REF 公式 0 个`、跨表 `[#This Row]` 引用 0 个；⑦ run.bat / run.sh 本次未做任何修改，版本仍统一从 README 首条 `### vX.X.X` 读取，两脚本版本提取逻辑保持 1:1 同步（PY-CORE-022）；⑧ README.md / skill.md 新增 `PY-CORE-061` 零失效公式自愈范式（`001`~`060` 编号不位移，总计 61 个）并保持逐字节一致，skill.docx 由 skill.md 重新生成
 
 #### 更新内容: 让 Excel 里「不可能再出现 `#REF!`」，让 changelog 里「不可能再出现空 changes / 待生成」
 
@@ -6286,8 +6286,8 @@ def _check_layout(metrics, scope, failures):
 - **参考位置**: [main.py](main.py) `/api/changelog` 的终局不变式段（`invariant_fixes`）
 
 **测试验证**:
-- ✅ `/api/changelog` 全量 486 个版本：空 `changes` 0 个、`meta` 占位或空值 0 个、`commit` 非 7-10 位真实哈希 0 个（多提交版本以 `, ` 分隔，每个片段均可核验）
-- ✅ 服务日志实测输出「终局不变式通过：486 个版本 changes 全部非空、meta 零占位符」
+- ✅ `/api/changelog` 全量 487 个版本（含本版本）：空 `changes` 0 个、`meta` 占位或空值 0 个、`commit` 非 7-10 位真实哈希 0 个（多提交版本以 `, ` 分隔，每个片段均可核验），`changes` 合计 1216 条
+- ✅ 服务日志实测输出「终局不变式通过：487 个版本 changes 全部非空、meta 零占位符」
 
 ##### 3. 📝 新增范式 PY-CORE-061 零失效公式自愈 (📝文档更新)
 
