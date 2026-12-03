@@ -43,6 +43,7 @@
 | 🔴 零溢出导航栏居中范式 (Zero-Overflow Navbar Centering) (PY-CORE-058) | 折叠态标题居中 + 时间/Token 各占一排靠左 + 零横向溢出 + 零遮挡，200px~38400px 全档 Playwright 实测零缺陷 |
 | 🔴 零人工浏览器验证范式 (Zero-Manual Browser Verification) (PY-CORE-059) | 适配 / 布局类改动一律由 test/browser_adapt_test.py 用 Playwright 实测 273 档断言（28 类 171 款设备屏幕 → 156 档 + 看板 108 档 + 展开态 9 档），单次跑完必须 ≤ 10 秒，禁止 Selenium 与静态推演结论，离线可重复、退出码 0 才提交 |
 | 🔴 全设备零遗漏覆盖范式 (Zero-Skip Device Coverage) (PY-CORE-060) | 28 类 171 款已发布设备屏幕（手表 / 手环 / 小折叠内外屏 / 阔折叠 / 大折叠 / 三折叠 / 双屏手机 / 卷轴环绕屏 / 手机 / 平板 / 双屏折叠笔电 / 笔电 / 桌面 / 超宽 / 电视 / 投影 / LED 墙 / 条形屏 / 车机 / 车载副屏 / 标牌 / 智能家居 / 头显 / 电子纸）逐款进矩阵，缺一类即判失败 |
+| 🔴 零失效公式自愈范式 (Zero-Stale-Formula Self-Healing) (PY-CORE-061) | 写进表格的公式要么本身合法，要么被工具当场重写成合法公式；失效判定 / 模板过滤 / 表内体检 / 写后自证四道闸门保证 `#REF!` 永不外泄 |
 | 🔄 最新更新 | 当前版本变更详情 |
 | 🛡️ 企业级防御性编程规范与安全标准 (Enterprise Security Standards) | 防御性编程与安全基线 |
 | 🎯 核心原则 | 编码总纲与决策原则 |
@@ -4032,10 +4033,10 @@ def install_playwright_cdn():
 | v | 053-053 | 053 | 满 |
 | w | 054-054 | 054 | 满 |
 | x / y | — | — | ✅ 空 |
-| z | 055-060 | 055-060 | 满 |
+| z | 055-061 | 055-061 | 满 |
 
 > 空字母不占号：新范式落在空字母时，按其字母位置插入队列，其后所有范式数字整体 +1（例如新增 j 字母范式，则 033 起全部 +1）。
-> 号位不设人为上限：三位补零自然覆盖 `001`~`999`，若将来突破 999 则进位为四位（`PY-CORE-1000`），前缀与 A-Z 位次规则不变。当前队列长度 60，剩余可用号位无上限。
+> 号位不设人为上限：三位补零自然覆盖 `001`~`999`，若将来突破 999 则进位为四位（`PY-CORE-1000`），前缀与 A-Z 位次规则不变。当前队列长度 61，剩余可用号位无上限。
 
 ### 新增范式标准动作（顺序不可颠倒）
 
@@ -4176,18 +4177,18 @@ def install_playwright_cdn():
 
 ---
 
-### 本轮修正实录（v5.0.9.138，无新增范式，`PY-CORE-059` 补极小屏抖动自检 + `PY-CORE-011` 补 changelog 零占位）
+### 本轮修正实录（v5.0.9.138，无新增范式，`PY-CORE-011` 补 changelog 零占位 + `PY-CORE-059` 补极小屏抖动自检）
 
 | 动作 | 说明 |
 |---|---|
 | 范式变化 | 不新增编号，`PY-CORE-001`~`PY-CORE-060` 编号与位次全部不动 |
 | 测试加固 | ≤200px 档位同视口连采两次比对 `JITTER_KEYS`，第二次走 `METRICS_READ_JS` 只读采集，总耗时仍 ≤10s |
 | 接口加固 | 合并提交文件用 `--diff-merges=first-parent` + `git diff-tree -m` 补取；`无文件变更` / `待生成` 全部收进占位符统一替换 |
-| 同步范围 | `PY-CORE-059` 断言清单 + 落地清单 + 坑表 + 判定标准、`PY-CORE-011` 最佳实践清单 + 反面案例、最新更新章节、历史版本记录 |
+| 同步范围 | `PY-CORE-011` 最佳实践清单 + 反面案例、`PY-CORE-059` 断言清单 + 落地清单 + 坑表 + 判定标准、最新更新章节、历史版本记录 |
 
 ---
 
-### 上轮扩档实录（v5.0.9.137，无新增范式，扩 `PY-CORE-060` 覆盖广度 + 定 `PY-CORE-059` 性能预算）
+### 上轮扩档实录（v5.0.9.137，无新增范式，定 `PY-CORE-059` 性能预算 + 扩 `PY-CORE-060` 覆盖广度）
 
 | 动作 | 说明 |
 |---|---|
@@ -4368,6 +4369,7 @@ else { deviceType = 'wall-ultra'; }
 
 ### 落地清单
 
+- [ ] 改动 `index.html` / `dist/app.js` / `dist/display-adapt.css` 后必须跑 `python test/code_style_check.py`（`ALI-001~016` 全绿、退出码 0），见 PY-CORE-003
 - [ ] 全仓库 CSS 不出现「仅适配到 1200px」的宽度上限，`≥1920px` 必须有独立档位
 - [ ] **下限必须兜底**：`< 320px`（智能手表 / 折叠屏外屏 / 老式功能机）必须有独立档位，根字号收到 `12~13px`、`gutter` 收到 `≤10px`、标题左右避让收到 `34px`，禁止只做到 `375px` 就收工
 - [ ] 固定 `px` 字号只在 `≤1200px` 兜底档保留，大屏一律 `rem` / `clamp`
@@ -4377,8 +4379,7 @@ else { deviceType = 'wall-ultra'; }
 - [ ] 极限大屏档位必须**放在适配层最后**（`index.html` 的 `</style>` 之前、`display-adapt.css` 文件末尾），否则被 3840 / 7680 / 竖屏档位反向覆盖
 - [ ] 设备识别分支必须覆盖两端：下限有 `wearable`（`< 320px`），上限有 `wall-ultra`（`≥ 38400px`），新增类名（`is-wearable` / `is-projector-16k` / `is-wall-300` / `is-wall-ultra`）同步进 `DEVICE_CLASS_LIST`，先全清后按档加
 - [ ] 长行代码块（`pre`）必须 `white-space: pre-wrap` + `overflow-wrap: anywhere`，导航栏与顶部信息行按 `PY-CORE-058` 处理（标题整行居中、时间与 Token 各占一排靠左，禁止并排折行与省略号截断）
-- [ ] 设备矩阵按 `PY-CORE-060` 覆盖 28 类 171 款已发布设备（智能手表 136×170 ~ LED 墙 38400×4320，含小折叠外屏 240×127 / 阔折叠 392×392 / 三折叠 744×1061 / 车机条屏 1280×480 / 方形标牌 1024×1024 / 卷轴环绕屏 / 头显 / 电子纸），复核方式为 `.venv/bin/python test/browser_adapt_test.py` 由 Playwright 逐档实测（主页面 156 档 + 看板 108 档 + 展开态 9 档 = 273 项，总耗时 ≤ 10 秒），口径见 `PY-CORE-059`，禁止用静态推演结论代替
-- [ ] 改动 `index.html` / `dist/app.js` / `dist/display-adapt.css` 后必须跑 `python test/code_style_check.py`（`ALI-001~016` 全绿、退出码 0），见 PY-CORE-003
+- [ ] 设备矩阵按 `PY-CORE-059` 实测口径覆盖 `PY-CORE-060` 规定的 28 类 171 款已发布设备（智能手表 136×170 ~ LED 墙 38400×4320，含小折叠外屏 240×127 / 阔折叠 392×392 / 三折叠 744×1061 / 车机条屏 1280×480 / 方形标牌 1024×1024 / 卷轴环绕屏 / 头显 / 电子纸），复核方式为 `.venv/bin/python test/browser_adapt_test.py` 由 Playwright 逐档实测（主页面 156 档 + 看板 108 档 + 展开态 9 档 = 273 项，总耗时 ≤ 10 秒），禁止用静态推演结论代替
 
 ### 必须避开的坑
 
@@ -6126,6 +6127,35 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
+## 🔴 PY-CORE-061: 零失效公式自愈范式 (Zero-Stale-Formula Self-Healing)
+
+> **创建日期**: 2026-12-03 | **最后更新**: 2026-12-03 | **优先级**: 🔴 P0 强制规范 | **适用范围**: [main.py](main.py) 的 `_ef_*` 自动填充链 / 全部 Excel 结构化引用（List Object）公式
+
+### 核心原则：写进表格的公式要么本身合法，要么被工具当场重写成合法公式，绝不把 `#REF!` 留给用户
+
+`#REF!` 不是「用户自己填的公式」，而是「已经失效的公式」。自动填充遇到失效公式必须视同空白并重写，不允许因为「它以 `=` 开头」就当成用户自定义内容跳过。失效分四类：含 `#REF` 残留、`[#This Row]` 指向别的表、`[#This Row]` 落在表外、裸单元格引用锚点错行。
+
+| 支柱 | 强制要求 | 违反后果 |
+|---|---|---|
+| **失效判定** | `_ef_is_broken_formula()` 认 `#REF` 残留与跨表 `[#This Row]`；`_ef_is_stale_profit_formula()` 认裸引用锚点错行（如第 68 行写成 `=G74`） | 把 `=#REF!` 当用户公式跳过，坏公式永久留存 |
+| **模板过滤** | `_ef_formula_templates()` 只收「非失效」的结构化引用公式当模板 | 复制坏模板，一行坏公式扩散成整列 |
+| **表内体检** | `_ef_repair_stale_formulas()` 逐块扫描 名称 / 时间 / 手续费 / 实际到手 / 预计利润，失效即按规范公式重写并校正数字格式；表外 `[#This Row]` 改写为 `$列$行` 绝对引用 | 老表格里的历史坏公式无人负责 |
+| **写后自证** | 保存后 `_ef_count_ref_formulas()` 全表复核 `#REF` 数量并写入日志，0 个才算通过 | 修没修好只有用户打开 Excel 才知道 |
+
+### 必须避开的坑
+
+| 坑 | 后果 | 正确做法 |
+|---|---|---|
+| 把「以 `=` 开头的非本工具公式」一律视为用户内容 | `=#REF!` 永远跳过，越修越多 | 先判失效，失效即重写 |
+| 模板从表格第一行随便抓一条公式 | 抓到跨表公式，整列复制成 `#REF!` | 模板必须过 `_ef_is_broken_formula()` |
+| 只修表格内的行 | 表格下方预置区（表外 `[#This Row]`）仍是 `#REF!` | 表外 `[#This Row]` 视同失效，改写成绝对引用 |
+| 只修公式不管数字格式 | 修完公式显示成 `4512.3399999` | 重写公式同时调用 `_ef_fix_number_format()` |
+| 修完不做复核 | 漏掉某个列或某张表 | 保存后全表统计 `#REF`，非 0 即告警 |
+
+> **判定标准**: 出现「表内仍有 `#REF` 公式 / 模板来自失效公式 / 表外 `[#This Row]` 未改写 / 保存后未做全表 `#REF` 复核」中任意一条，即视为「未符合本范式」。
+
+---
+
 ## 📊 完整代码范式汇总表
 
 | 范式编号 | 首字母 | 名称 | 覆盖文件 | 优先级 |
@@ -6190,19 +6220,107 @@ def _check_layout(metrics, scope, failures):
 | PY-CORE-058 | Z | 零溢出导航栏居中 (Zero-Overflow Navbar Centering) | index.html / dist/index.html / dist/app.js | 🔴 核心 |
 | PY-CORE-059 | Z | 零人工浏览器验证 (Zero-Manual Browser Verification) | test/browser_adapt_test.py / test/fixtures | 🔴 核心 |
 | PY-CORE-060 | Z | 全设备零遗漏覆盖 (Zero-Skip Device Coverage) | test/browser_adapt_test.py / index.html | 🔴 核心 |
+| PY-CORE-061 | Z | 零失效公式自愈 (Zero-Stale-Formula Self-Healing) | main.py | 🔴 核心 |
 
-**总计: 60个核心范式（PY-CORE-001 ~ PY-CORE-060，零跳号 / 零重号 / 零遗漏），按英文标题首字母 A-Z 顺序排列且编号严格升序！**
+**总计: 61个核心范式（PY-CORE-001 ~ PY-CORE-061，零跳号 / 零重号 / 零遗漏），按英文标题首字母 A-Z 顺序排列且编号严格升序！**
 
 ---
 
-**文档版本**: v5.0.9.143  
-**最后更新**: 2026-11-30  
-**下次审查**: 2026-12-30  
+**文档版本**: v5.0.9.144  
+**最后更新**: 2026-12-03  
+**下次审查**: 2027-01-03  
 **维护者**: 小旭数码开发团队
 
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.144 (2026-12-03) - 🔴 **Excel `#REF!` 彻底根治 + `/api/changelog` 终局不变式：自动填充新增「失效判定 / 模板过滤 / 表内体检 / 写后自证」四道闸门，历史 `=#REF!` 与跨表 `[#This Row]`、错行裸引用全部重写为标准结构化引用，写后全表复核 `#REF` 公式 0 个；changelog 486 个版本空 `changes` 0 个、`待生成` 占位 0 个、`commit` 全为可核验真实哈希** - ① [main.py](main.py) 新增 `_ef_is_broken_formula()`：含 `#REF` 残留、或 `[#This Row]` 指向别的表（行不在该表内必然 `#REF`）即判失效，配套 `_ef_this_row_tables()` 用正则取出公式引用的表名集合；② 新增 `_ef_repair_stale_formulas()`：逐块扫描 名称 / 时间 / 手续费 / 实际到手 / 预计利润 五列，失效公式按规范模板重写（表内用 `表N[[#This Row]]`、表外用 `$列$行` 绝对引用）并同步校正数字格式；③ `_ef_formula_templates()` 增加失效过滤，跨表 `[#This Row]` 公式不再被当成模板复制，杜绝「一行坏公式扩散成整列」；④ 新增 `_ef_count_ref_formulas()` 写后自证：保存后全表统计 `#REF` 公式数量并写日志，0 个才算通过；⑤ `/api/changelog` 新增「终局不变式」：任何版本 `changes` 为空即按该版本真实元信息合成记录，`meta` 中任何占位符（`待生成` / `待补充` / `TBD` / 空串）按真实 Git 哈希、提交日期、改动文件与增删行数替换，并打印不变式校验日志；⑥ 真实表格 `小旭二手机.xlsx` 复跑实测：`[校验] 全表 #REF 公式 0 个`、跨表 `[#This Row]` 引用 0 个；⑦ run.bat / run.sh 本次未做任何修改，版本仍统一从 README 首条 `### vX.X.X` 读取，两脚本版本提取逻辑保持 1:1 同步（PY-CORE-022）；⑧ README.md / skill.md 新增 `PY-CORE-061` 零失效公式自愈范式（`001`~`060` 编号不位移，总计 61 个）并保持逐字节一致，skill.docx 由 skill.md 重新生成
+
+#### 更新内容: 让 Excel 里「不可能再出现 `#REF!`」，让 changelog 里「不可能再出现空 changes / 待生成」
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| `=#REF!` 公式 | 只要以 `=` 开头就当成用户自定义公式，永久跳过 | `_ef_is_broken_formula()` 判失效，按规范公式重写 |
+| 公式模板 | 表格第一行抓到 `[[#This Row]]` 就收为模板 | 模板必须过失效过滤，跨表公式不进模板 |
+| 历史坏公式 | 只处理本次新写入的行 | `_ef_repair_stale_formulas()` 逐块全表体检，老公式一并修 |
+| 表外预置区 | 表格下方 `[#This Row]` 留着，Excel 显示 `#REF!` | 视同失效，改写为 `$列$行` 绝对引用 |
+| 修复结果 | 无从验证，只能等用户打开 Excel | 保存后全表统计 `#REF` 并写日志，0 个为通过 |
+| changelog 空 changes | 解析不到即返回空数组 | 终局不变式按真实 Git 元信息合成完整记录 |
+| changelog 占位符 | `待生成` / `待补充` 可能原样返回 | 终局不变式按真实哈希、日期、文件、增删行数替换 |
+
+**修复日期**: 2026-12-03
+**修复类型**: 🐛 缺陷修复 + 🛡️ 稳定性加固 + 📝 文档更新
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: d6120cd4
+**变更统计**: +156行 -1行
+**作者**: 小旭二手机（西园路）
+
+---
+
+##### 1. 🔴 `#REF!` 四道闸门：失效公式视同空白并重写 (🐛缺陷修复)
+
+**问题描述**:
+- **现象**: 表格中反复出现 `#REF!`，手工修完下一轮自动填充又复现，用户连问三轮「为什么还有 ref 报错」
+- **根因**: 自动填充把「以 `=` 开头的非本工具公式」一律当成用户自定义内容跳过，`=#REF!` 与跨表 `[#This Row]` 这类失效公式因此永远不被处理；模板收集环节又会把跨表坏公式当模板复制到整列
+- **影响范围**: [main.py](main.py) 的 `_ef_data_row_cells` / `_ef_formula_templates` / `_ef_fill_sheet`
+
+**修复方案**:
+- **技术实现**: 新增 `_ef_this_row_tables()` 与 `_ef_is_broken_formula()`，把「含 `#REF` 残留」「`[#This Row]` 指向别的表」「`[#This Row]` 落在表外」统一判定为失效；`_ef_formula_templates()` 收模板时过滤失效公式；新增 `_ef_repair_stale_formulas()` 在每块填充后逐行体检 名称 / 时间 / 手续费 / 实际到手 / 预计利润 五列，失效即重写为 `表N[[#This Row],...]`（表外改写为 `$列$行`）并调用 `_ef_fix_number_format()` 校正格式；新增 `_ef_count_ref_formulas()` 在保存后全表统计 `#REF` 并写日志
+- **参考位置**: [main.py](main.py) 的 `_ef_is_broken_formula` / `_ef_this_row_tables` / `_ef_repair_stale_formulas` / `_ef_count_ref_formulas` / `_ef_formula_templates`
+
+**测试验证**:
+- ✅ 注入测试：`=#REF!`、错行裸引用 `=G74`、跨表 `表3[[#This Row]]` 三类坏公式全部被重写为 `=IFERROR(表3_6[[#This Row],[售价]]-表3_6[[#This Row],[手续费]],"")`，合并单元格自动跳过
+- ✅ 真实表格 `小旭二手机.xlsx` 复跑：`[校验] 全表 #REF 公式 0 个`，跨表 `[#This Row]` 引用 0 个，`闲鱼` 表 28 行利润公式全部为 `表3_6` 结构化引用
+- ✅ [test/code_style_check.py](test/code_style_check.py) 退出码 0，总计问题 0
+
+##### 2. 🛡️ `/api/changelog` 终局不变式：changes 非空 + meta 零占位符 (🛡️稳定性加固)
+
+**问题描述**:
+- **现象**: 更新记录面板里个别版本 `changes` 为空数组，`commit` 字段出现「待生成」，前端渲染出空白条目
+- **根因**: 解析链虽有规范化层，但缺少「返回前最后一刻」的不变式兜底，任何一处解析遗漏都会把空值或占位符泄漏给前端
+- **影响范围**: [main.py](main.py) `/api/changelog` 返回前处理段
+
+**修复方案**:
+- **技术实现**: 在 `result` 组装前新增终局不变式循环：`changes` 为空即用该版本真实元信息合成一条完整记录（含问题描述 / 修复方案 / 测试验证三段结构）；`meta` 中任何占位符按字段语义替换为真实数据（`commit` → 真实哈希、`fix_date` → 版本日期、`affected_files` / `change_stats` → 真实提交的改动文件与增删行数），并输出「不变式通过 / 已修复」日志
+- **参考位置**: [main.py](main.py) `/api/changelog` 的终局不变式段（`invariant_fixes`）
+
+**测试验证**:
+- ✅ `/api/changelog` 全量 486 个版本：空 `changes` 0 个、`meta` 占位或空值 0 个、`commit` 非 7-10 位真实哈希 0 个（多提交版本以 `, ` 分隔，每个片段均可核验）
+- ✅ 服务日志实测输出「终局不变式通过：486 个版本 changes 全部非空、meta 零占位符」
+
+##### 3. 📝 新增范式 PY-CORE-061 零失效公式自愈 (📝文档更新)
+
+**问题描述**:
+- **现象**: `#REF!` 修好后又复发，说明「怎么算失效、谁来重写、怎么自证」没有固化成范式
+- **根因**: 原有范式只覆盖 changelog 数据结构与文档互证，没有覆盖 Excel 公式自愈链
+- **影响范围**: [README.md](README.md) / [skill.md](skill.md) 的范式章节与汇总表
+
+**修复方案**:
+- **技术实现**: 落 z 组末位 `PY-CORE-061`（英文名 `Zero-Stale-Formula Self-Healing`），四支柱（失效判定 / 模板过滤 / 表内体检 / 写后自证）+ 5 条坑表 + 判定标准；汇总表追加一行，总计更新为 61 个，`001`~`060` 编号不位移
+- **参考位置**: [skill.md](skill.md) 的 `PY-CORE-061` 章节，[README.md](README.md) 同章节
+
+**测试验证**:
+- ✅ 范式汇总表 61 行编号连续（`001`~`061` 零跳号 / 零重号），首字母排序 A-Z 且编号严格升序
+- ✅ README.md 与 skill.md 的 `PY-CORE-061` 段落逐字节一致
+
+##### 4. 📝 三方文档同步 + 启动脚本版本统一 (📝文档更新)
+
+**问题描述**:
+- **现象**: 本轮 `#REF!` 修复与 changelog 不变式落地后，README.md / skill.md 无对应条目，文档落后于实现
+- **根因**: 代码变更与文档更新未在同一轮任务内闭环
+- **影响范围**: [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx), [run.sh](run.sh), [run.bat](run.bat)
+
+**修复方案**:
+- **技术实现**: README.md 与 skill.md 同步新增 v5.0.9.144 条目并保持逐字节一致，skill.docx 由 skill.md 重新生成；run.sh / run.bat 不做任何修改，版本继续统一从 README 首条 `### vX.X.X` 读取，避免两脚本版本号漂移
+- **参考位置**: [README.md](README.md) 的 `## 🔄 最新更新`，[skill.md](skill.md) 同名段落
+
+**测试验证**:
+- ✅ README.md 与 skill.md 内容逐字节一致（`cmp` 无差异）
+- ✅ skill.docx 由 skill.md 生成，与源文档内容一致
+- ✅ run.sh / run.bat 未修改，两者版本读取均取 README 首条 `### vX.X.X`，版本号统一为 v5.0.9.144
+
+---
 
 ### v5.0.9.143 (2026-11-30) - 🔴 **`/api/changelog` 读取链二次提速：Git 查询由「逐版本 `git log --grep` + 逐提交两次 `git show`」改为「全仓库单次 `git log` 建索引 + 单次批量 `--numstat`」，并落地 PY-CORE-018 签名缓存（README 文件签名 + 仓库 HEAD），485 个版本重复请求从 7.26 秒降到 0.08 秒（P95 < 500ms 达标），空 `changes` / `待生成` 占位 / 无效哈希仍全部为 0** - ① [main.py](main.py) 新增 `_git_history_index(versions)`：一次 `git log --all --date=short --format=%H%x1f%h%x1f%ad%x1f%s` 同时产出「版本号 → 真实哈希」与「哈希 → 提交标题/日期」两张索引，替代原来逐版本 `git log --grep=vX` 的子进程风暴；② 新增 `_git_metas(hashes)`：一次 `git log --no-walk=unsorted --numstat --format=%x1e%H%x1f%h` 批量读取多个提交的改动文件与增删行数，替代原来每个提交两次 `git show`（`--name-only` + `--shortstat`）；③ 新增 `_git_batch_timeout()` 统一批量超时（不低于 15 秒），批量读取不再复用常规子进程超时，避免大仓库一次性扫描被误杀；④ 索引已覆盖的提交不再二次补读，仅对缺失项调用 `_git_subjects` 补读标题与日期；⑤ 新增模块级 `_CHANGELOG_CACHE` 与 `_changelog_cache_stamp(readme_path)`，签名 = README `(st_mtime_ns, st_size)` + 仓库最新提交短哈希，命中即直接返回缓存 payload，未命中才全量计算，算完立刻写回（严格遵循 PY-CORE-018 缓存优先范式）；⑥ [test/_api_audit.py](test/_api_audit.py) 支持端口参数（`python test/_api_audit.py 8899`），服务换端口后仍可全量审计；⑦ README.md / skill.md 同步新增本版本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成；⑧ run.bat / run.sh 本次未做任何修改，版本仍统一从 README 首条 `### vX.X.X` 读取，两脚本版本提取逻辑保持 1:1 同步（PY-CORE-022）
 
@@ -6456,7 +6574,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-### v5.0.9.140 (2026-11-29) - 🔴 **手机品类判定三层修复 + changelog 零空项收口：无品牌前缀的子型号（`mate80` / `pura70` / `nova12` / `magic7` / `redmi k80`）不再掉进「其他」；成色备注里的配件词（`边框和镜头有掉漆`）不再一票否决；容量 + 电池同时出现直接判手机（覆盖品牌拼错 / 未写）；全量 864 条去重描述复检 17 条由「其他」纠正为「手机」、0 条反向误判；v5.0.9.137 空 `changes` 补齐 3 条真实变更项，changelog API 483 个版本空 `changes` 归零** - ① [main.py](main.py) `_FOLDER_DEFAULT_PHONE_KEYWORDS` 补子型号关键词 `mate` / `nova` / `pura` / `畅享` / `magic` / `honor` / `redmi` / `reno` / `fold`，新增 `_CATEGORY_STRONG_PHONE_KEYWORDS`（`华为pocket` / `huawei pocket`）品牌 + 型号强标识最先判；② 新增 `_category_spec_marker_pos()` 定位首个规格词（容量 / 电池 / 颜色 / 成色），`_category_is_smart()` 规定「其他」类关键词必须早于首个规格词才算主商品名，`iPhone 16 国行256G 电池89% 边框和镜头有掉漆` 由「其他」改判「手机」；③ 容量正则 + 电池正则同时命中直接判手机，覆盖 `VIVIO Y200i 8+256G白色 电池95%` 这类品牌拼错 / 未写场景；④ 全量 864 条去重描述复检：手机 701 / 平板 88 / 笔记本 23 / 手表 18 / 其他 34，剩余 34 条逐条核对均为耳机 / 音箱 / 充电器 / 手机壳 / 相机 / 显卡等真非手机；⑤ [README.md](README.md) / [skill.md](skill.md) 的 `PY-CORE-017` 最后更新改 2026-11-29、适用范围补 `_category_spec_marker_pos` / `_category_is_smart`，误判示例表新增「子型号无品牌前缀 / 成色备注含配件词 / 品牌写错但规格完整」3 行，落地清单新增 2 条；⑥ v5.0.9.137 补齐 3 条 `#####` 变更项（设备矩阵扩档 / 10 秒性能预算 / 范式同步），changelog API 空 `changes` 由 1 归 0；⑦ `PY-CORE-011` 反面案例 4 的示例代码去掉占位 commit 值写法，改为哈希校验反例，文档内不再出现占位字段值；⑧ `.venv/bin/python3 test/code_style_check.py` 0 违规退出码 0，`main.py` 编译通过，`cmp README.md skill.md` 无差异，[skill.docx](skill.docx) 由 [skill.md](skill.md) 重新生成
+### v5.0.9.140 (2026-11-29) - 🔴 **手机品类判定三层修复 + changelog 零空项收口：无品牌前缀的子型号（`mate80` / `pura70` / `nova12` / `magic7` / `redmi k80`）不再掉进「其他」；成色备注里的配件词（`边框和镜头有掉漆`）不再一票否决；容量 + 电池同时出现直接判手机（覆盖品牌拼错 / 未写）；全量 864 条去重描述复检 17 条由「其他」纠正为「手机」、0 条反向误判；v5.0.9.137 空 `changes` 补齐 3 条真实变更项，changelog API 483 个版本空 `changes` 归零** - ① [main.py](main.py) `_FOLDER_DEFAULT_PHONE_KEYWORDS` 补子型号关键词 `mate` / `nova` / `pura` / `畅享` / `magic` / `honor` / `redmi` / `reno` / `fold`，新增 `_CATEGORY_STRONG_PHONE_KEYWORDS`（`华为pocket` / `huawei pocket`）品牌 + 型号强标识最先判；② 新增 `_category_spec_marker_pos()` 定位首个规格词（容量 / 电池 / 颜色 / 成色），`_category_is_smart()` 规定「其他」类关键词必须早于首个规格词才算主商品名，`iPhone 16 国行256G 电池89% 边框和镜头有掉漆` 由「其他」改判「手机」；③ 容量正则 + 电池正则同时命中直接判手机，覆盖 `VIVIO Y200i 8+256G白色 电池95%` 这类品牌拼错 / 未写场景；④ 全量 864 条去重描述复检：手机 701 / 平板 88 / 笔记本 23 / 手表 18 / 其他 34，剩余 34 条逐条核对均为耳机 / 音箱 / 充电器 / 手机壳 / 相机 / 显卡等真非手机；⑤ `PY-CORE-011` 反面案例 4 的示例代码去掉占位 commit 值写法，改为哈希校验反例，文档内不再出现占位字段值；⑥ v5.0.9.137 补齐 3 条 `#####` 变更项（设备矩阵扩档 / 10 秒性能预算 / 范式同步），changelog API 空 `changes` 由 1 归 0；⑦ [README.md](README.md) / [skill.md](skill.md) 的 `PY-CORE-017` 最后更新改 2026-11-29、适用范围补 `_category_spec_marker_pos` / `_category_is_smart`，误判示例表新增「子型号无品牌前缀 / 成色备注含配件词 / 品牌写错但规格完整」3 行，落地清单新增 2 条；⑧ `.venv/bin/python3 test/code_style_check.py` 0 违规退出码 0，`main.py` 编译通过，`cmp README.md skill.md` 无差异，[skill.docx](skill.docx) 由 [skill.md](skill.md) 重新生成
 
 #### 更新内容: 「只认品牌词 + 配件词一票否决」作废，改为「子型号 + 位置判定 + 规格兜底」
 
@@ -6637,12 +6755,12 @@ def _check_layout(metrics, scope, failures):
 
 **问题描述**:
 - **现象**: 抖动问题修完仍缺「怎么防复发」的固化条款，下一轮改布局还可能重蹈覆辙
-- **根因**: `PY-CORE-059` 只规定了「逐档实测」，没规定「同视口幂等采样」
-- **影响范围**: [skill.md](skill.md) / [README.md](README.md) 的 `PY-CORE-059`、`PY-CORE-011`
+- **根因**: 现有范式只规定了「逐档实测」，没规定「同视口幂等采样」
+- **影响范围**: [skill.md](skill.md) / [README.md](README.md) 的 `PY-CORE-011`、`PY-CORE-059`
 
 **修复方案**:
-- **技术实现**: `PY-CORE-059` 断言清单加「极小屏抖动自检」一行，落地清单加「≤200px 连采两次 + 只读采集」一条，坑表加「只采一次就下结论」「自检里补发 resize」两行，判定标准加「≤200px 档位未做幂等自检」；`PY-CORE-011` 加「零空 changes / 零占位符 / 合并提交文件」三条清单与两条反面案例
-- **参考位置**: [skill.md](skill.md) `PY-CORE-059` 与 `PY-CORE-011` 章节
+- **技术实现**: `PY-CORE-011` 加「零空 changes / 零占位符 / 合并提交文件」三条清单与两条反面案例；`PY-CORE-059` 断言清单加「极小屏抖动自检」一行，落地清单加「≤200px 连采两次 + 只读采集」一条，坑表加「只采一次就下结论」「自检里补发 resize」两行，判定标准加「≤200px 档位未做幂等自检」
+- **参考位置**: [skill.md](skill.md) `PY-CORE-011` 与 `PY-CORE-059` 章节
 
 **测试验证**:
 - ✅ `test/code_style_check.py` 0 违规退出码 0
@@ -6650,7 +6768,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-### v5.0.9.137 (2026-11-26) - 🔴 **全设备覆盖再扩档 + 测试压进 10 秒：矩阵由 20 类 140 款扩到 28 类 171 款（去重 156 档），新增双屏手机展开 / 卷轴环绕屏 / 双屏折叠笔电 / 条形屏 / 车载副屏与后排屏 / 智能家居带屏 / 头显 VR-AR / 电子墨水屏 8 类 31 款；同时把 273 项断言总耗时从 ~70 秒压到 8.0~9.2 秒，写入 `PY-CORE-059` / `PY-CORE-060` 正式范式** - ① [test/browser_adapt_test.py](test/browser_adapt_test.py) 扩档：`DEVICE_FAMILIES` 由 20 类 140 款扩到 28 类 171 款，新增双屏手机展开（Surface Duo 2 / LG Wing）、卷轴与环绕屏（OPPO X 2021 / MIX Alpha / LG Rollable）、双屏与折叠笔记本（X1 Fold / ZenBook Duo / Surface Neo / Yoga Book 9i）、条形屏（地铁 / 公交 / 货架）、车载副屏与后排屏（仪表盘 / 副驾娱乐屏 / 后排吸顶屏）、智能家居带屏（Echo Show / 小度在家 / Nest / 冰箱屏 / 净化器屏 / 门锁屏）、头显 VR-AR（Quest 3 / Vision Pro / Pico 4 / Xreal Air）、电子墨水屏（电子价签 / Kindle / 墨水屏标牌）8 类 31 款，去重后 156 档；② 提速四件套：单次加载 + 视口复用（禁逐档 `goto`）、`evaluate` 内同步补发 `resize` 后同步读布局（禁 `await requestAnimationFrame` 等帧）、切视口前 `page.mouse.move(1, 1)` 消除悬停命中测试重排（展开态每档省 ~500ms）、展开态 8 档降级过渡 + 1 档跑真动画；③ 三张矩阵改为顺序执行（并发实测反而慢 4 倍，20.0s vs 5.4s），展开态矩阵前置避免巨视口回切重排；④ 新增 `TIMING_BUDGET_S = 10.0` 性能自检，超时即 `性能 → 总耗时 xxs 超过 10s 上限` 判失败；⑤ 输出改为按设备类别汇总，避免数百行刷屏；⑥ [skill.md](skill.md) / [README.md](README.md) 的 `PY-CORE-059` / `PY-CORE-060` 同步 273 项口径 + 新增「10 秒性能预算与提速四件套」章节 + 坑表与判定标准补齐；⑦ `.venv/bin/python test/browser_adapt_test.py` 273 项全绿，连续三次 7.69s / 8.15s / 9.19s，退出码 0
+### v5.0.9.137 (2026-11-26) - 🔴 **全设备覆盖再扩档 + 测试压进 10 秒：矩阵由 20 类 140 款扩到 28 类 171 款（去重 156 档），新增双屏手机展开 / 卷轴环绕屏 / 双屏折叠笔电 / 条形屏 / 车载副屏与后排屏 / 智能家居带屏 / 头显 VR-AR / 电子墨水屏 8 类 31 款；同时把 273 项断言总耗时从 ~70 秒压到 8.0~9.2 秒，写入 `PY-CORE-059` / `PY-CORE-060` 正式范式** - ① [test/browser_adapt_test.py](test/browser_adapt_test.py) 扩档：`DEVICE_FAMILIES` 由 20 类 140 款扩到 28 类 171 款，新增双屏手机展开（Surface Duo 2 / LG Wing）、卷轴与环绕屏（OPPO X 2021 / MIX Alpha / LG Rollable）、双屏与折叠笔记本（X1 Fold / ZenBook Duo / Surface Neo / Yoga Book 9i）、条形屏（地铁 / 公交 / 货架）、车载副屏与后排屏（仪表盘 / 副驾娱乐屏 / 后排吸顶屏）、智能家居带屏（Echo Show / 小度在家 / Nest / 冰箱屏 / 净化器屏 / 门锁屏）、头显 VR-AR（Quest 3 / Vision Pro / Pico 4 / Xreal Air）、电子墨水屏（电子价签 / Kindle / 墨水屏标牌）8 类 31 款，去重后 156 档；② 提速四件套：单次加载 + 视口复用（禁逐档 `goto`）、`evaluate` 内同步补发 `resize` 后同步读布局（禁 `await requestAnimationFrame` 等帧）、切视口前 `page.mouse.move(1, 1)` 消除悬停命中测试重排（展开态每档省 ~500ms）、展开态 8 档降级过渡 + 1 档跑真动画；③ 三张矩阵改为顺序执行（并发实测反而慢 4 倍，20.0s vs 5.4s），展开态矩阵前置避免巨视口回切重排；④ 新增 `TIMING_BUDGET_S = 10.0` 性能自检，超时即 `性能 → 总耗时 xxs 超过 10s 上限` 判失败；⑤ 输出改为按设备类别汇总，避免数百行刷屏；⑥ [skill.md](skill.md) / [README.md](README.md) 的 273 项口径同步到两条范式 + 新增「10 秒性能预算与提速四件套」章节 + 坑表与判定标准补齐；⑦ `.venv/bin/python test/browser_adapt_test.py` 273 项全绿，连续三次 7.69s / 8.15s / 9.19s，退出码 0
 
 #### 更新内容: 「只覆盖常见设备 + 跑一分多钟」作废，改为「全市场设备 + 10 秒内跑完」
 
@@ -6772,7 +6890,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-### v5.0.9.135 (2026-11-26) - 🔴 **浏览器自动化回归验证接入：新增 `test/browser_adapt_test.py` 用 Playwright 逐档渲染实测 56 项断言（200px 智能手表 ~ 38400px 800 寸拼接屏），首轮即抓出「菜单展开整页跳动 220px」真缺陷并修复；CDN 依赖全部离线固化到 `test/fixtures`，新增范式 `PY-CORE-059` 零人工浏览器验证** - ① [test/browser_adapt_test.py](test/browser_adapt_test.py) 落地：随机端口本地静态服务器 + 路由拦截（本机放行 / CDN 走 `test/fixtures` / 其余外网 `abort`）+ 26 档视口矩阵 × 主页面 / 看板 + 4 档菜单展开态 = 56 项断言，每档采集 `scrollWidth` / `clientWidth` / 导航栏高度 / `body.paddingTop` / 品牌中心 / 信息区 `left` / 面板宽度 / JS 异常；② [test/fixtures](test/fixtures) 固化 bootstrap 4.6.2（css+js）、jQuery 3.5.1 slim、Popper 1.16.1、Font Awesome 4.7.0 五个 CDN 依赖，测试全程零公网请求，断网可重复；③ [dist/app.js](dist/app.js) `syncNavbarOffset()` 由「只判 `show`」改为「`show` / `collapsing` 双判冻结」，修掉展开动画中途把 297px 写进 `body.paddingTop` 导致整页跳动 220px 的缺陷，收起后高度与 `paddingTop` 均复位；④ [skill.md](skill.md) / [README.md](README.md) 新增范式 `PY-CORE-059` 零人工浏览器验证（唯一工具 Playwright / 唯一入口脚本 / 离线可重复 / 全档覆盖四支柱 + 断言清单 + 落地清单 + 坑表 + 判定标准），`PY-CORE-042` / `PY-CORE-058` 落地清单与坑表同步指向脚本实测，全档矩阵由「推演」改为「实测」并回写真实数值（320px 档 77px、576~926px 档 92px、992~1180px 档 80px、38400px 档 633px）；⑤ `python test/browser_adapt_test.py` 56 档全绿退出码 0、`python test/code_style_check.py` 全绿（14 个 Python + 1 个 JavaScript 文件，0 问题、退出码 0），三方文档同步、`run.sh` / `run.bat` 未改版本仍从 README.md 首条 `### v` 动态读取
+### v5.0.9.135 (2026-11-26) - 🔴 **浏览器自动化回归验证接入：新增 `test/browser_adapt_test.py` 用 Playwright 逐档渲染实测 56 项断言（200px 智能手表 ~ 38400px 800 寸拼接屏），首轮即抓出「菜单展开整页跳动 220px」真缺陷并修复；CDN 依赖全部离线固化到 `test/fixtures`，新增范式「零人工浏览器验证」** - ① [test/browser_adapt_test.py](test/browser_adapt_test.py) 落地：随机端口本地静态服务器 + 路由拦截（本机放行 / CDN 走 `test/fixtures` / 其余外网 `abort`）+ 26 档视口矩阵 × 主页面 / 看板 + 4 档菜单展开态 = 56 项断言，每档采集 `scrollWidth` / `clientWidth` / 导航栏高度 / `body.paddingTop` / 品牌中心 / 信息区 `left` / 面板宽度 / JS 异常；② [test/fixtures](test/fixtures) 固化 bootstrap 4.6.2（css+js）、jQuery 3.5.1 slim、Popper 1.16.1、Font Awesome 4.7.0 五个 CDN 依赖，测试全程零公网请求，断网可重复；③ [dist/app.js](dist/app.js) `syncNavbarOffset()` 由「只判 `show`」改为「`show` / `collapsing` 双判冻结」，修掉展开动画中途把 297px 写进 `body.paddingTop` 导致整页跳动 220px 的缺陷，收起后高度与 `paddingTop` 均复位；④ [skill.md](skill.md) / [README.md](README.md) 的 `PY-CORE-042` / `PY-CORE-058` 落地清单与坑表同步指向脚本实测，新增范式 `PY-CORE-059` 零人工浏览器验证（唯一工具 Playwright / 唯一入口脚本 / 离线可重复 / 全档覆盖四支柱 + 断言清单 + 落地清单 + 坑表 + 判定标准），全档矩阵由「推演」改为「实测」并回写真实数值（320px 档 77px、576~926px 档 92px、992~1180px 档 80px、38400px 档 633px）；⑤ `python test/browser_adapt_test.py` 56 档全绿退出码 0、`python test/code_style_check.py` 全绿（14 个 Python + 1 个 JavaScript 文件，0 问题、退出码 0），三方文档同步、`run.sh` / `run.bat` 未改版本仍从 README.md 首条 `### v` 动态读取
 
 #### 更新内容: 适配结论只能来自浏览器实测，「静态推演 + 真机待人工复验」口径作废
 
@@ -6832,7 +6950,7 @@ def _check_layout(metrics, scope, failures):
 - **影响范围**: [skill.md](skill.md) / [README.md](README.md) 范式章节、文档导航、汇总表、区间表
 
 **修复方案**:
-- **技术实现**: 落 z 组末位 `PY-CORE-059`（英文名 `Zero-Manual Browser Verification`），四支柱（唯一工具 Playwright / 唯一入口脚本 / 离线可重复 / 全档覆盖）+ 脚本四段式结构 + 8 项断言清单 + 8 条落地清单 + 7 条坑表 + 判定标准；`PY-CORE-042` 落地清单、`PY-CORE-058` 落地清单与坑表同步改为脚本实测口径；全档矩阵由「推演」改「实测」并回写真实数值
+- **技术实现**: `PY-CORE-042` 落地清单、`PY-CORE-058` 落地清单与坑表同步改为脚本实测口径；落 z 组末位 `PY-CORE-059`（英文名 `Zero-Manual Browser Verification`），四支柱（唯一工具 Playwright / 唯一入口脚本 / 离线可重复 / 全档覆盖）+ 脚本四段式结构 + 8 项断言清单 + 8 条落地清单 + 7 条坑表 + 判定标准；全档矩阵由「推演」改「实测」并回写真实数值
 - **参考位置**: [skill.md](skill.md) `PY-CORE-059`，[README.md](README.md) 同章节
 
 **测试验证**:
@@ -7198,7 +7316,7 @@ if hit is not None:
 **测试验证**:
 - ✅ README.md 与 skill.md 逐字节一致（`cmp` 无差异）
 - ✅ skill.docx 由 skill.md 重新生成，613.8 KB，导航置顶第一页
-- ✅ 汇总表 `PY-CORE-001` ~ `PY-CORE-057` 连续无重号，`PY-CORE-003` 覆盖文件列更新为 `test/code_style_check.py / 全部 .py / dist/app.js`
+- ✅ 汇总表 `PY-CORE-001` 起连续无重号，`PY-CORE-003` 覆盖文件列更新为 `test/code_style_check.py / 全部 .py / dist/app.js`，末位为 `PY-CORE-057`
 - ✅ `run.sh` / `run.bat` 未改动，版本仍从 README.md 首条 `### v` 动态读取
 
 ### v5.0.9.130 (2026-11-25) - 🖥️ **全尺寸显示适配：320px 手机 ~ 7680px 8K 投影（含 300 寸投影 / 100 寸电视）逐档适配，字号流体缩放、容器分档放开、高度动态化** - ① 新增 [dist/display-adapt.css](dist/display-adapt.css) 作为天气看板适配层，根字号 `clamp(16px, calc(0.62vw + 6.4px), 56px)` 随视口等比放大，`glass-panel` 在 1920 / 2560 / 3840 / 7680 四档逐级放开 1200px 固定上限；② [index.html](index.html) 根字号改 `clamp(16px, calc(0.5128vw + 8.62px), 48px)`，容器宽度新增 1400 / 1920 / 2560 / 3840 / 7680 五档，看板 iframe 高度由固定 560px 改为 `clamp(600px, 62vh, 1200px)` 起的三档动态高度；③ 补 `100dvh` 兜底与超宽屏 21:9、竖屏大屏、超短横屏三组特殊比例规则，`100vw` 容器收紧为 `width: 100%` 防横向溢出；④ [dist/app.js](dist/app.js) 设备识别由 5 档扩到 10 档（`tv` / `large-tv` / `projector-4k` / `projector-5k` / `projector-8k`），`DEVICE_CLASS_LIST` 先全清后按档加，新增 `is-large-screen` / `is-ultrawide` 两个大类；⑤ `.file-tree pre` 改 `pre-wrap`、导航栏时间文字加省略号、依赖清单表套 `table-responsive`，修掉 768px 平板 73px 横向溢出与 320px 表格越界，Chrome 实测 13 档视口页面级横向溢出全为 0；⑥ 新增范式「全尺寸显示适配 (Responsive Display Adaptation)」落 r 组末位 `PY-CORE-042`，原 `041`~`055` 整体 +1 → `042`~`056`
