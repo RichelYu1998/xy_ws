@@ -4678,29 +4678,41 @@
                             </div>
                     `;
                     
+                    window._cachedProfitSummary = data.summary || [];
+                    window._cachedTotalRecords = data.total_records || 0;
                     if (data.daily_profit_report) {
                         window._cachedProfitReport = data.daily_profit_report;
-                        window._cachedProfitSummary = data.summary || [];
-                        window._cachedTotalRecords = data.total_records || 0;
                         cardHtml += `
                             <div id="profit-report-top" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 15px; margin-bottom: 0; position: relative;">
                                 <div style="color: white; font-size: 14px; line-height: 1.8; white-space: pre-wrap;">${data.daily_profit_report}</div>
                             </div>
+                        `;
+                    }
+                    
+                    const hasChartData = (data.all_records && data.all_records.length > 0)
+                        || (data.summary && data.summary.length > 0);
+                    const chartBtnCls = {
+                        day: groupBy === 'day' ? 'btn-primary' : 'btn-outline-primary',
+                        month: groupBy === 'month' ? 'btn-primary' : 'btn-outline-primary',
+                        year: groupBy === 'year' ? 'btn-primary' : 'btn-outline-primary'
+                    };
+                    if (hasChartData) {
+                        cardHtml += `
                             <button id="profit-fab-btn" class="profit-fab-btn" onclick="window.showFloatingProfitReport(event)"><i class="fa fa-bar-chart"></i></button>
                             <div id="profit-floating-panel" class="profit-floating-panel"></div>
                             <div id="profit-chart-container" style="padding: 15px; background: #fff; border-bottom: 2px solid #667eea;">
                                 <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px;">
                                     <span style="font-weight: 600; color: #333;"><i class="fa fa-bar-chart"></i> 利润趋势图</span>
-                                    <span style="font-size: 12px; color: #999;">（随汇总视图联动）</span>
+                                    <button class="btn btn-sm ${chartBtnCls.day}" data-chart-group="day"
+                                        onclick="renderProfitChart('day')">按天</button>
+                                    <button class="btn btn-sm ${chartBtnCls.month}" data-chart-group="month"
+                                        onclick="renderProfitChart('month')">按月</button>
+                                    <button class="btn btn-sm ${chartBtnCls.year}" data-chart-group="year"
+                                        onclick="renderProfitChart('year')">按年</button>
                                 </div>
                                 <div id="profit-chart" style="width: 100%; height: 400px;"></div>
                             </div>
                         `;
-                    } else {
-                        const fabBtn = document.getElementById('profit-fab-btn');
-                        if (fabBtn) fabBtn.style.display = 'none';
-                        const fp = document.getElementById('profit-floating-panel');
-                        if (fp) fp.style.display = 'none';
                     }
                     
                     if (data.summary && data.summary.length > 0) {
@@ -4968,6 +4980,25 @@
         window.renderProfitChart = function(groupBy = 'day') {
             const chartDom = document.getElementById('profit-chart');
             if (!chartDom) return;
+            if (typeof echarts === 'undefined') {
+                window._echartsRetryCount = (window._echartsRetryCount || 0) + 1;
+                if (window._echartsRetryCount <= 30) {
+                    setTimeout(function() { window.renderProfitChart(groupBy); }, 200);
+                    return;
+                }
+                const hint = '<div style="text-align:center;padding:40px;color:#e6a23c;">'
+                    + '图表库未加载：请确认 /dist/echarts.min.js 可访问</div>';
+                chartDom.innerHTML = hint;
+                return;
+            }
+            window._echartsRetryCount = 0;
+            const chartContainer = document.getElementById('profit-chart-container');
+            if (chartContainer) {
+                chartContainer.querySelectorAll('button').forEach(function(btn) {
+                    const isActive = btn.dataset.chartGroup === groupBy;
+                    btn.className = 'btn btn-sm ' + (isActive ? 'btn-primary' : 'btn-outline-primary');
+                });
+            }
             const allRecords = window.dailyProfitAllRecords || [];
             if (!allRecords || allRecords.length === 0) {
                 chartDom.innerHTML = '<div style="text-align:center;padding:40px;color:#999;">暂无数据</div>';
@@ -5067,45 +5098,94 @@
             };
             chart.setOption(option);
             chart.on('click', function(params) {
-                const clickedDate = params.name;
-                const rows = document.querySelectorAll('.summary-row');
+                const clickedKey = String(params.name || '');
+                if (!clickedKey) return;
+                const rows = Array.from(document.querySelectorAll('.summary-row'));
                 rows.forEach(row => {
                     row.style.background = '';
                     row.style.transition = 'background 0.3s';
                 });
-                const targetRow = document.querySelector(`.summary-row[data-date="${clickedDate}"]`);
-                if (targetRow) {
-                    targetRow.style.background = 'rgba(102, 126, 234, 0.15)';
-                    targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                let matchedRows = rows.filter(row => row.dataset.date === clickedKey);
+                if (matchedRows.length === 0) {
+                    matchedRows = rows.filter(row => (row.dataset.date || '').indexOf(clickedKey) === 0);
+                }
+                if (matchedRows.length === 0) return;
+                matchedRows.forEach(row => {
+                    row.style.background = 'rgba(102, 126, 234, 0.15)';
+                });
+                const targetRow = matchedRows[0];
+                const dateKey = targetRow.dataset.date;
+                targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                if (typeof window.toggleProfitDetail === 'function') {
+                    const dateId = dateKey.replace(/-/g, '');
+                    const detailRow = document.getElementById('detail-row-' + dateId);
+                    if (!detailRow || detailRow.style.display === 'none') {
+                        window.toggleProfitDetail(dateKey, targetRow);
+                    }
                 }
             });
             window.addEventListener('resize', () => chart.resize());
         };
         window.highlightChartPoint = function(dateKey) {
             const chart = window._profitChartInstance;
-            if (!chart) return;
+            if (!chart || !dateKey) return;
             const option = chart.getOption();
             if (!option || !option.xAxis || !option.xAxis[0]) return;
-            const categories = option.xAxis[0].data;
+            const categories = (option.xAxis[0].data || []).map(String);
+            if (categories.length === 0) return;
             const currentGroupBy = window._currentGroupBy || 'day';
-            let chartKey = dateKey;
+            let chartKey = String(dateKey);
             if (currentGroupBy === 'year') {
-                chartKey = dateKey.substring(0, 4);
+                chartKey = chartKey.substring(0, 4);
             } else if (currentGroupBy === 'month') {
-                chartKey = dateKey.length >= 7 ? dateKey.substring(0, 7) : dateKey;
+                chartKey = chartKey.length >= 7 ? chartKey.substring(0, 7) : chartKey;
             }
-            const dataIndex = categories.indexOf(chartKey);
+            let dataIndex = categories.indexOf(chartKey);
+            if (dataIndex === -1) {
+                dataIndex = categories.findIndex(key => key.indexOf(chartKey) === 0);
+            }
             if (dataIndex === -1) return;
-            chart.dispatchAction({ type: 'downplay', seriesIndex: 0 });
-            chart.dispatchAction({ type: 'downplay', seriesIndex: 1 });
-            chart.dispatchAction({ type: 'downplay', seriesIndex: 2 });
-            chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: dataIndex });
-            chart.dispatchAction({ type: 'highlight', seriesIndex: 1, dataIndex: dataIndex });
-            chart.dispatchAction({ type: 'highlight', seriesIndex: 2, dataIndex: dataIndex });
-            chart.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: dataIndex });
             const chartDom = document.getElementById('profit-chart');
             if (chartDom) {
-                chartDom.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                const rect = chartDom.getBoundingClientRect();
+                if (rect.top < 0 || rect.bottom > window.innerHeight) {
+                    chartDom.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }
+            window.focusChartPoint(chart, option, categories, dataIndex);
+        };
+        window.focusChartPoint = function(chart, option, categories, dataIndex) {
+            const total = categories.length;
+            const zoomList = option.dataZoom || [];
+            const zoom = zoomList[0] || {};
+            const zoomStart = Number(zoom.start === undefined ? 0 : zoom.start);
+            const zoomEnd = Number(zoom.end === undefined ? 100 : zoom.end);
+            const windowSize = Math.max(5, zoomEnd - zoomStart);
+            const pointPct = ((dataIndex + 0.5) / total) * 100;
+            let newStart = zoomStart;
+            let newEnd = zoomEnd;
+            if (pointPct < zoomStart || pointPct > zoomEnd) {
+                newStart = Math.max(0, Math.min(100 - windowSize, pointPct - windowSize / 2));
+                newEnd = newStart + windowSize;
+                chart.dispatchAction({
+                    type: 'dataZoom',
+                    dataZoomIndex: 0,
+                    start: newStart,
+                    end: newEnd
+                });
+            }
+            const seriesList = option.series || [];
+            const paint = function() {
+                seriesList.forEach(function(item, idx) {
+                    chart.dispatchAction({ type: 'downplay', seriesIndex: idx });
+                    chart.dispatchAction({ type: 'highlight', seriesIndex: idx, dataIndex: dataIndex });
+                });
+                chart.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: dataIndex });
+            };
+            if (newStart === zoomStart && newEnd === zoomEnd) {
+                paint();
+            } else {
+                setTimeout(paint, 320);
             }
         };
         

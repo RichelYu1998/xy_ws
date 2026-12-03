@@ -1,4 +1,5 @@
 import argparse
+import ast
 import atexit
 import asyncio
 import base64
@@ -6210,6 +6211,93 @@ def get_excel_files_with_report():
     
     daily_profit_report = '\n\n'.join(daily_profit_reports) if daily_profit_reports else None
     return excel_files_list, daily_profit_report
+
+
+_DP_STRUCT_REF_RE = re.compile(r'\[\[#This Row\],\[([^\]]+)\]\]')
+
+
+def _dp_eval_arithmetic(expr):
+    """只允许数字与 + - * / ( ) 的四则运算求值，失败返回 None"""
+    try:
+        tree = ast.parse(expr, mode='eval')
+    except (SyntaxError, ValueError, TypeError):
+        return None
+
+    def _walk(node):
+        if isinstance(node, ast.Expression):
+            return _walk(node.body)
+        if isinstance(node, ast.Constant):
+            value = node.value
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+            return None
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            number = _walk(node.operand)
+            if number is None:
+                return None
+            return -number if isinstance(node.op, ast.USub) else number
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            left = _walk(node.left)
+            right = _walk(node.right)
+            if left is None or right is None:
+                return None
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            return left / right if right else None
+        return None
+
+    try:
+        return _walk(tree)
+    except (RecursionError, TypeError, ValueError):
+        return None
+
+
+def _dp_cell_number(values, formulas, colmap, idx, depth=0):
+    """取单元格数值：优先缓存值，其次同行简单公式求值，无法解析返回 None"""
+    if idx is None or idx < 0 or idx >= len(values) or depth > 4:
+        return None
+    value = values[idx]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip().replace('¥', '').replace(',', '')
+        try:
+            return float(text) if text else None
+        except ValueError as exc:
+            _swallow_exc('_dp_cell_number 非数字文本', exc)
+    formula = formulas[idx] if idx < len(formulas) else None
+    if isinstance(formula, str) and formula.startswith('='):
+        return _dp_eval_formula(formula, values, formulas, colmap, depth + 1)
+    return None
+
+
+def _dp_eval_formula(formula, values, formulas, colmap, depth=0):
+    """把 Excel 简单公式（结构化引用 [金额]-[成本]、纯数字四则运算）求值为数值"""
+    if depth > 4:
+        return None
+    expr = formula[1:].strip()
+    if not expr:
+        return None
+    unresolved = []
+
+    def _ref(match):
+        column = match.group(1).strip()
+        index = colmap.get(column)
+        number = _dp_cell_number(values, formulas, colmap, index, depth + 1) if index is not None else None
+        if number is None:
+            unresolved.append(column)
+            return '0'
+        return repr(number)
+
+    expr = _DP_STRUCT_REF_RE.sub(_ref, expr)
+    if unresolved or '[' in expr or ']' in expr:
+        return None
+    return _dp_eval_arithmetic(expr)
+
 
 @app.exception_handler(Exception)
 async def handle_api_exception(request: Request, exc: Exception):
@@ -15272,6 +15360,22 @@ if __name__ == '__main__':
                             else:
                                 ws = wb.active
                             
+                            ws_formula = None
+                            colmap = {}
+                            try:
+                                wb_formula = await asyncio.get_running_loop().run_in_executor(
+                                    _blocking_io_executor, lambda: openpyxl.load_workbook(excel_file, data_only=False))
+                                if sheet_name in wb_formula.sheetnames:
+                                    ws_formula = wb_formula[sheet_name]
+                                else:
+                                    ws_formula = wb_formula.active
+                                for cell in next(ws_formula.iter_rows(min_row=1, max_row=1, max_col=ws_formula.max_column)):
+                                    if cell.value is not None:
+                                        colmap[str(cell.value).strip()] = cell.column - 1
+                            except Exception as e:  # [HANDLED]
+                                _swallow_exc('读取每日利润公式工作簿', e)
+                                ws_formula = None
+                            
                             for row_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=ws.max_column, values_only=False)):
                                 row_data = []
                                 for cell in row:
@@ -15280,9 +15384,23 @@ if __name__ == '__main__':
                                 
                                 if row_idx > 0:
                                     try:
-                                        amount = float(str(row_data[1] or 0).replace('¥', '').replace(',', '').strip()) if row_data[1] else 0
-                                        cost = float(str(row_data[2] or 0).replace('¥', '').replace(',', '').strip()) if row_data[2] else 0
-                                        profit = float(str(row_data[3] or 0).replace('¥', '').replace(',', '').strip()) if row_data[3] else 0
+                                        formula_row = []
+                                        if ws_formula is not None:
+                                            formula_row = [ws_formula.cell(row=row_idx + 1, column=col_idx + 1).value
+                                                           for col_idx in range(len(row_data))]
+                                        amount = _dp_cell_number(row_data, formula_row, colmap, 1)
+                                        cost = _dp_cell_number(row_data, formula_row, colmap, 2)
+                                        profit = _dp_cell_number(row_data, formula_row, colmap, 3)
+                                        amount = 0.0 if amount is None else amount
+                                        cost = 0.0 if cost is None else cost
+                                        if profit is None:
+                                            profit = amount - cost
+                                        if row_data[1] is None:
+                                            row_data[1] = amount
+                                        if row_data[2] is None:
+                                            row_data[2] = cost
+                                        if row_data[3] is None:
+                                            row_data[3] = profit
                                         date_val = row_data[4]
                                         remark = row_data[5] if len(row_data) > 5 else ''
                                         
@@ -15357,8 +15475,10 @@ if __name__ == '__main__':
                                             '备注': remark
                                         })
                                     except (ValueError, TypeError, IndexError) as exc:
-                                        _swallow_exc('amount = float(str(row_data[1] or 0).replace("¥", "").replac', exc)
+                                        _swallow_exc('每日利润行解析', exc)
                                         
+                            if ws_formula is not None:
+                                ws_formula.parent.close()
                             wb.close()
                             break
                         except Exception as e:  # [HANDLED]

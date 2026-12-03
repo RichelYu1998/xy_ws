@@ -151,6 +151,9 @@ class SecurityAuditor:
         generated_files = [
             'dist/workbox-', 'dist/sw.js', 'dist/registerSW.js', 'dist/package.json'
         ]
+        vendored_minified = [
+            'dist/echarts.min.js', 'test/fixtures/jquery-'
+        ]
         scan_patterns = [
             ('**/*.py', ['test/']),
             ('**/*.js', []),
@@ -167,6 +170,8 @@ class SecurityAuditor:
                 if any(v in fp_str for v in vendor_dirs):
                     continue
                 if any(g in fp_str for g in generated_files):
+                    continue
+                if any(v in fp_str for v in vendored_minified):
                     continue
                 rel = filepath.relative_to(self.project_root).as_posix()
                 code_files.append(rel)
@@ -423,7 +428,7 @@ class SecurityAuditor:
                 (r'eval\s*\(', 'eval()代码执行风险'),
                 (r'exec\s*\(', 'exec()代码执行风险'),
                 (r'__import__\s*\(', '动态导入风险'),
-                (r'compile\s*\(', 'compile()代码编译风险'),
+                (r'(?<!re\.)compile\s*\(', 'compile()代码编译风险'),
                 (r'pickle\.loads?\s*\(', 'pickle反序列化RCE风险'),
                 (r'marshal\.loads?\s*\(', 'marshal反序列化RCE风险'),
                 (r'subprocess\.call\s*\(.*shell\s*=\s*True', 'shell=True命令注入'),

@@ -1953,7 +1953,14 @@
             }
         }
     </style>
-    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <script src="/dist/echarts.min.js"></script>
+    <script>
+        if (!window.echarts) {
+            const fallback = document.createElement('script');
+            fallback.src = 'https://cdn.npmmirror.com/packages/echarts/5.5.0/files/dist/echarts.min.js';
+            document.head.appendChild(fallback);
+        }
+    </script>
 </head>
 <body>
     <!-- 顶部固定导航栏：右侧的 current-time 与 cookie-status 由页面脚本实时刷新 -->
@@ -2429,6 +2436,6 @@ xy_ws/
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@4.6.2/dist/js/bootstrap.min.js"></script>
 
     <!-- 主应用脚本（已提取并优化） -->
-    <script src="./dist/app.js?v=20261126180000"></script>
+    <script src="./dist/app.js?v=20261203230500"></script>
 </body>
 </html>
