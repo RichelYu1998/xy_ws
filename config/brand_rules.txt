@@ -1,0 +1,110 @@
+# 品牌识别规则配置（热读取：改完保存立即生效，无需重启服务）
+# 本文件承载「品牌相关的全部规则数据」，main.py 内不再保留任何品牌名/型号硬编码
+#
+# [拼音覆盖]   一行一个：中文词|全拼|首字母
+#              用于拼音搜索，同时是 pypinyin 缺失时的兜底词库；
+#              品牌词务必写全（苹果/华为/小米/红米/荣耀/三星…），保证无中文输入也能搜到
+# [手机强标识] 一行一个关键词，命中即判定为手机（优先级高于其他品类关键词）
+#              用于「华为Pocket 2」这类与相机关键词冲突的描述
+# [裸型号兜底] 一行一个：正则|品牌，商品描述没有品牌词时按型号兜底判品牌
+#              正则用 rsplit 取最后一个 | 之后的品牌名，正则内部可自由使用 |
+# [默认关键词] 一行一个：类别|词1,词2,…（小写，不区分大小写）
+#              类别：color / spec / phone / non_phone / laptop / tablet / watch / smart
+#              这是内置默认词表，config/folder_naming.txt 可在此基础上追加
+# 出厂模板见同目录 brand_rules.example.txt
+
+[拼音覆盖]
+苹果|pingguo|pg
+华为|huawei|hw
+小米|xiaomi|xm
+红米|hongmi|hm
+荣耀|rongyao|ry
+三星|sanxing|sx
+联想|lianxiang|lx
+戴尔|daier|de
+惠普|huipu|hp
+华硕|huashuo|hs
+宏碁|hongqi|hq
+宏基|hongji|hj
+机械革命|jixiegeming|jxgm
+神舟|shenzhou|sz
+雷神|leishen|ls
+微星|weixing|wx
+大疆|dajiang|dj
+索尼|suoni|sn
+佳能|jianeng|jn
+尼康|nikang|nk
+松下|songxia|sx
+魅族|meizu|mz
+努比亚|nubiya|nby
+真我|zhenwo|zw
+一加|yijia|yj
+华米|huami|hm
+颂拓|songtuo|st
+小天才|xiaotiancai|xtc
+雷蛇|leishe|ls
+技嘉|jijia|jj
+七彩虹|qicaihong|qch
+东芝|dongzhi|dz
+微软|weiruan|wr
+锤子|chuizi|cz
+乐视|leshi|ls
+酷派|kupai|kp
+阶跃|jieyue|jy
+欧珀|oupo|op
+维沃|weiwo|ww
+爱酷|aiku|ak
+博士|boshi|bs
+无物|wuwu|wu
+杰宝|jiebao|jb
+戈普罗|gepuluo|gpl
+中兴|zhongxing|zx
+摩托罗拉|motuoluola|mtll
+诺基亚|nuojiya|njy
+谷歌|guge|gg
+黑鲨|heisha|hs
+外星人|waixingren|wxr
+手机|shouji|sj
+笔记本|bijiben|bjb
+平板|pingban|pb
+手表|shoubiao|sb
+其他|qita|qt
+电池|dianchi|dc
+成色|chengse|cs
+国行|guohang|gh
+港版|gangban|gb
+美版|meiban|mb
+日版|riban|rb
+韩版|hanban|hb
+行货|hanghuo|hh
+水货|shuihuo|sh
+靓机|liangji|lj
+准新|zhunxin|zx
+保修|baoxiu|bx
+拆修|chaixiu|cx
+白色|baise|bs
+黑色|heise|hs
+蓝色|lanse|ls
+红色|hongse|hs
+绿色|lvse|ls
+金色|jinse|js
+银色|yinse|ys
+深空灰|shenkonghui|skh
+远峰蓝|yuanfenglan|yfl
+
+[手机强标识]
+华为pocket
+huawei pocket
+
+[裸型号兜底]
+^(?:iphone\s*|ip\s*)?(?:1[0-9]|xs\s*max|xs|xr|se\d?)\s*(?:pro\s*max|pro|plus|max)?$|苹果
+
+[默认关键词]
+color|白色,黑色,蓝色,绿色,红色,粉色,紫色,金色,银色,灰色,橙色,黄色,青色,钛色,深空灰,星光色,远峰蓝,午夜色,石墨色,玫瑰金,香槟金,暗紫色,苍岭绿,沙漠色,天蓝色,云杉绿,曜石黑,昆仑霞光,钛金属
+spec|电池,成色,外观,边框,屏幕,屏新,后盖,换过,原装,无拆,拆修,保修,激活,充电,循环,全套,国行,港版,美版,日版,外版,有锁,无锁,靓机,准新,大花机,手机壳,保护壳,手柄,盒子,手感,系统,处理器,显卡,内存,硬盘,固态,核显,英特尔,锐龙,酷睿,core,rtx,gtx,英寸屏,原色,全新
+phone|iphone,苹果,华为,荣耀,小米,红米,oppo,vivo,iqoo,一加,三星,realme,真我,魅族,努比亚,中兴,摩托罗拉,诺基亚,手机,promax,pro,plus,xsmax,xs,xr,mate,nova,pura,畅享,magic,honor,redmi,reno,fold
+non_phone|watch,ipad,平板,macbook,笔记本,音箱,耳机,airpods,homepod,大疆,pocket,相机,镜头,键盘,鼠标,充电器,手机壳,保护壳,配件,显示器,主机,投影,手环,腕表,手表
+laptop|macbook,笔记本,游戏本,轻薄本,超级本,电脑,台式,主机,拯救者,小新,thinkpad,thinkbook,机械革命,极光x,幻16,天选,雷神,神舟,rog,外星人,imac,matebook,magicbook,redmibook,小新air,小新pro,book,laptop
+tablet|ipad,平板,matepad,pad,tab,y700,小新pad,平板电脑
+watch|watch,手表,腕表,手环,iwatch,band,gt2,gt3,gt4,gt5
+smart|音箱,耳机,airpods,homepod,相机,镜头,键盘,鼠标,充电器,手机壳,保护壳,配件,显示器,投影,手柄,大疆,pocket,无人机,路由器,switch,游戏机,充电宝,数据线,gopro,运动相机

@@ -1,0 +1,54 @@
+# 手机型号库联网更新配置出厂模板（brand_sources.txt 缺失时作为兜底读取）
+#
+# [数据源] 一行一个：文件名|该文件默认品牌（标题自带品牌如 Redmi K70 / Galaxy S24 时以标题为准）
+# [入口]   下载入口，内容同源、按顺序兜底，{name} 会被替换成文件名
+# [参数]   一行一个：键|值
+#   update_hours          更新成功后的刷新周期（小时）
+#   retry_minutes         更新失败（断网/限流）后的重试周期（分钟）
+#   initial_delay         服务启动后首轮更新的延迟（秒）
+#   max_tokens_per_brand  单个品牌最多保留的词条数
+#   user_agent            请求 UA
+
+[数据源]
+huawei_cn.md|华为
+honor_cn.md|荣耀
+xiaomi_cn.md|小米
+oppo_cn.md|OPPO
+vivo_cn.md|vivo
+samsung_cn.md|三星
+oneplus.md|一加
+realme_cn.md|realme
+meizu.md|魅族
+nubia_cn.md|努比亚
+zte_cn.md|中兴
+motorola_cn.md|摩托罗拉
+nokia_cn.md|诺基亚
+sony_cn.md|索尼
+google.md|谷歌
+blackshark.md|黑鲨
+smartisan.md|锤子
+nothing.md|Nothing
+letv.md|乐视
+coolpad.md|酷派
+
+[入口]
+https://gh-proxy.com/https://raw.githubusercontent.com/KHwang9883/MobileModels/master/brands/{name}
+https://raw.githubusercontent.com/KHwang9883/MobileModels/master/brands/{name}
+https://cdn.jsdelivr.net/gh/KHwang9883/MobileModels@master/brands/{name}
+https://api.github.com/repos/KHwang9883/MobileModels/contents/brands/{name}
+
+[参数]
+update_hours|24
+retry_minutes|30
+initial_delay|120
+max_tokens_per_brand|2000
+user_agent|xy-ws-brand-model-updater/1.0
+
+[清洗词]
+# 型号标题里的品牌前缀词：剥掉后剩下的才是可匹配型号（按长度降序自动剥离）
+# 一行多个用空格或逗号分隔；中英文都要列，标题大小写不敏感
+galaxy,honor,huawei,xiaomi,redmi,vivo,iqoo,oppo,oneplus
+samsung,realme,meizu,nubia,zte,motorola,moto,nokia,sony
+google,blackshark,smartisan,nothing,letv,coolpad
+华为,荣耀,小米,红米,一加,三星,魅族,努比亚,中兴,摩托罗拉
+诺基亚,索尼,谷歌,黑鲨,锤子,乐视,酷派,真我

@@ -1,17 +1,104 @@
-# 商品品牌表（热读取：改完保存立即生效，无需重启服务）
+# 商品品牌库（热读取：改完保存立即生效，无需重启服务）
 # 用途：目录分层 —— 保存目录/品类/品牌/商品文件夹名
-# 格式：一行一个品牌，`规范品牌名|别名1,别名2`，别名不区分大小写
-#      只写品牌名时，品牌名本身即别名
+#   手机/华为/华为Nova 12活力版 电池97%
+#   笔记本/联想/联想小新Air15 2021款
+#   平板/苹果/iPad Pro 11英寸第四代
+#   手表/苹果/Apple Watch SE3 40mm
+#   其他/大疆/大疆Pocket3
+#
+# 格式：一行一个品牌，`规范品牌名|别名1,别名2,…`，别名不区分大小写
+#   规范品牌名：写进目录名、前端展示的品牌中文名
+#   别名：识别与搜索用，中英文对照全部写进别名（如 华为|华为,huawei）
+#   别名按长度降序匹配，长别名优先，如 watch gt 先于 watch 命中
 # 匹配顺序：先按品类对应分节找，找不到再全表兜底，仍找不到归入「其他」
-# 默认已内置常见品牌，这里只写需要「追加」或「覆盖」的，一行一个，# 开头为注释
-# 格式说明见同目录 brands.example.txt
+# 本文件即完整品牌库，可直接增删改；出厂模板见同目录 brands.example.txt
 
 [手机]
+苹果|iphone,apple,苹果
+华为|华为,huawei,mate,pura,nova,畅享,优畅享
+荣耀|荣耀,honor
+红米|红米,redmi
+小米|小米,xiaomi
+OPPO|oppo,欧珀,reno,find x,findx
+vivo|vivo,维沃
+iQOO|iqoo,爱酷
+一加|一加,oneplus
+三星|三星,samsung,galaxy
+realme|realme,真我
+魅族|魅族,meizu
+努比亚|努比亚,nubia,红魔,redmagic
+中兴|中兴,zte
+摩托罗拉|摩托罗拉,motorola,moto
+诺基亚|诺基亚,nokia
+索尼|索尼,sony,xperia
+谷歌|谷歌,google,pixel
+黑鲨|黑鲨,blackshark
+锤子|锤子,smartisan,坚果
+Nothing|nothing,cmf,无物
+乐视|乐视,letv
+酷派|酷派,coolpad
+阶跃|阶跃,阶跃终端,stepfun,stepx,steps
 
 [笔记本]
+苹果|macbook,imac,apple,苹果
+联想|联想,lenovo,thinkpad,thinkbook,拯救者,小新,yoga,legion
+戴尔|戴尔,dell,alienware,外星人
+惠普|惠普,hp,光影精灵,暗影精灵,envy
+华硕|华硕,asus,rog,天选,灵耀
+宏碁|宏碁,宏基,acer
+机械革命|机械革命,mechrevo
+雷神|雷神,thunderobot
+神舟|神舟,hasee
+微星|微星,msi
+微软|微软,microsoft,surface
+华为|华为,huawei,matebook
+荣耀|荣耀,honor,magicbook
+小米|小米,xiaomi,redmibook
+技嘉|技嘉,gigabyte
+七彩虹|七彩虹,colorful
+雷蛇|雷蛇,razer
+东芝|东芝,toshiba
 
 [平板]
+苹果|ipad,apple,苹果
+华为|华为,huawei,matepad
+荣耀|荣耀,honor
+小米|小米,xiaomi,小米平板
+联想|联想,lenovo,小新pad,拯救者,y700
+三星|三星,samsung,galaxy
+OPPO|oppo,欧珀
+vivo|vivo,维沃
+realme|realme,真我
+红米|红米,redmi
 
 [手表]
+苹果|apple watch,iwatch,apple,苹果
+华为|华为,huawei,watch gt,watch fit,watch ultimate,gt2,gt3,gt4,gt5,fit2,fit3
+荣耀|荣耀,honor
+小米|小米,xiaomi,手环,band
+三星|三星,samsung,galaxy watch
+佳明|佳明,garmin
+OPPO|oppo,欧珀
+vivo|vivo,维沃
+华米|华米,amazfit
+颂拓|颂拓,suunto
+小天才|小天才,imoo,xtc
 
 [其他]
+大疆|大疆,dji,pocket,mavic,osmo
+苹果|airpods,homepod,mac mini,apple,苹果
+华为|华为,huawei,freebuds
+小米|小米,xiaomi
+索尼|索尼,sony,wh-1000,wf-1000
+佳能|佳能,canon
+尼康|尼康,nikon
+富士|富士,fujifilm
+任天堂|任天堂,nintendo,switch
+罗技|罗技,logitech
+戴森|戴森,dyson
+影石|影石,insta360
+森海塞尔|森海塞尔,sennheiser
+漫步者|漫步者,edifier
+JBL|jbl,杰宝
+Bose|bose,博士
+GoPro|gopro,hero,戈普罗

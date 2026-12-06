@@ -568,31 +568,10 @@ except ImportError:  # [HANDLED]
     _PINYIN_READY = False
     logging.getLogger('main').warning('[Pinyin] 未安装 pypinyin，拼音搜索退化为内置别名反查')
 
-# 多音字/行业词覆盖表：中文词 → (全拼, 首字母)
-# pypinyin 对「国行」默认取 xing，而商品语境读 hang，必须用词表钉死读音；
-# 这张表同时是 pypinyin 缺失时的兜底词库，保证核心品牌与规格词始终可拼音搜索。
-_PINYIN_WORD_OVERRIDES = {
-    '苹果': ('pingguo', 'pg'), '华为': ('huawei', 'hw'), '小米': ('xiaomi', 'xm'),
-    '红米': ('hongmi', 'hm'), '荣耀': ('rongyao', 'ry'), '三星': ('sanxing', 'sx'),
-    '联想': ('lianxiang', 'lx'), '戴尔': ('daier', 'de'), '惠普': ('huipu', 'hp'),
-    '华硕': ('huashuo', 'hs'), '宏碁': ('hongqi', 'hq'), '宏基': ('hongji', 'hj'),
-    '机械革命': ('jixiegeming', 'jxgm'), '神舟': ('shenzhou', 'sz'),
-    '雷神': ('leishen', 'ls'), '微星': ('weixing', 'wx'), '大疆': ('dajiang', 'dj'),
-    '索尼': ('suoni', 'sn'), '佳能': ('jianeng', 'jn'), '尼康': ('nikang', 'nk'),
-    '松下': ('songxia', 'sx'), '魅族': ('meizu', 'mz'), '努比亚': ('nubiya', 'nby'),
-    '真我': ('zhenwo', 'zw'), '一加': ('yijia', 'yj'), '中兴': ('zhongxing', 'zx'),
-    '摩托罗拉': ('motuoluola', 'mtll'), '诺基亚': ('nuojiya', 'njy'),
-    '谷歌': ('guge', 'gg'), '黑鲨': ('heisha', 'hs'), '外星人': ('waixingren', 'wxr'),
-    '手机': ('shouji', 'sj'), '笔记本': ('bijiben', 'bjb'), '平板': ('pingban', 'pb'),
-    '手表': ('shoubiao', 'sb'), '其他': ('qita', 'qt'), '电池': ('dianchi', 'dc'),
-    '成色': ('chengse', 'cs'), '国行': ('guohang', 'gh'), '港版': ('gangban', 'gb'),
-    '美版': ('meiban', 'mb'), '日版': ('riban', 'rb'), '韩版': ('hanban', 'hb'),
-    '行货': ('hanghuo', 'hh'), '水货': ('shuihuo', 'sh'), '靓机': ('liangji', 'lj'),
-    '准新': ('zhunxin', 'zx'), '保修': ('baoxiu', 'bx'), '拆修': ('chaixiu', 'cx'),
-    '白色': ('baise', 'bs'), '黑色': ('heise', 'hs'), '蓝色': ('lanse', 'ls'),
-    '红色': ('hongse', 'hs'), '绿色': ('lvse', 'ls'), '金色': ('jinse', 'js'),
-    '银色': ('yinse', 'ys'), '深空灰': ('shenkonghui', 'skh'), '远峰蓝': ('yuanfenglan', 'yfl'),
-}
+# 多音字/行业词覆盖表由 config/brand_rules.txt 的 [拼音覆盖] 一节热读取：
+# 中文词 → (全拼, 首字母)。pypinyin 对「国行」默认取 xing，而商品语境读 hang，
+# 必须用词表钉死读音；这张表同时是 pypinyin 缺失时的兜底词库。
+# 品牌词与规格词全部放在配置文件里，main.py 内不再保留任何品牌硬编码。
 
 
 def _compact_lower(text):
@@ -604,7 +583,7 @@ def _apply_word_overrides(text, mode='full'):
     """把多音字/行业词替换成钉死的拼音形态，避免 pypinyin 读音与商品语境不一致"""
     result = str(text or '')
     index = 0 if mode == 'full' else 1
-    for cn, forms in _PINYIN_WORD_OVERRIDES.items():
+    for cn, forms in _brand_rule_config()['pinyin'].items():
         if cn in result:
             result = result.replace(cn, forms[index])
     return result
@@ -2553,59 +2532,14 @@ _PRODUCT_BRAND_UNKNOWN = '其他'
 # 品类判定顺序：先具体后笼统，避免「联想拯救者平板」被判成笔记本
 _CATEGORY_MATCH_ORDER = ('watch', 'tablet', 'laptop', 'smart')
 
-# 明确属于手机的强标识（含品牌+型号，避免「华为Pocket 2」被 Pocket 相机关键词抢走）
-_CATEGORY_STRONG_PHONE_KEYWORDS = ('华为pocket', 'huawei pocket')
-
 # 规格词位置标记：容量 / 电池 / 颜色 / 成色版本，用于区分「主商品名」与「成色备注」
 _CATEGORY_SPEC_MARKERS = (
     '成色', '国行', '港版', '美版', '日版', '外版', '有锁', '无锁', '靓机', '准新',
 )
 
-_FOLDER_DEFAULT_SPEC_KEYWORDS = (
-    '电池', '成色', '外观', '边框', '屏幕', '屏新', '后盖', '换过', '原装', '无拆',
-    '拆修', '保修', '激活', '充电', '循环', '全套', '国行', '港版', '美版', '日版',
-    '外版', '有锁', '无锁', '靓机', '准新', '大花机', '手机壳', '保护壳', '手柄',
-    '盒子', '手感', '系统', '处理器', '显卡', '内存', '硬盘', '固态', '核显',
-    '英特尔', '锐龙', '酷睿', 'core', 'rtx', 'gtx', '英寸屏', '原色', '全新',
-)
-
-_FOLDER_DEFAULT_COLOR_KEYWORDS = (
-    '白色', '黑色', '蓝色', '绿色', '红色', '粉色', '紫色', '金色', '银色', '灰色',
-    '橙色', '黄色', '青色', '钛色', '深空灰', '星光色', '远峰蓝', '午夜色', '石墨色',
-    '玫瑰金', '香槟金', '暗紫色', '苍岭绿', '沙漠色', '天蓝色', '云杉绿', '曜石黑',
-    '昆仑霞光', '钛金属',
-)
-
-_FOLDER_DEFAULT_PHONE_KEYWORDS = (
-    'iphone', '苹果', '华为', '荣耀', '小米', '红米', 'oppo', 'vivo', 'iqoo', '一加',
-    '三星', 'realme', '真我', '魅族', '努比亚', '中兴', '摩托罗拉', '诺基亚', '手机',
-    'promax', 'pro', 'plus', 'xsmax', 'xs', 'xr',
-    'mate', 'nova', 'pura', '畅享', 'magic', 'honor', 'redmi', 'reno', 'fold',
-)
-
-# 非手机品类：命中即不算手机（优先级高于「手机品牌」，如「iPhone 17 Pro Max 原装手机壳」）
-_FOLDER_DEFAULT_NON_PHONE_KEYWORDS = (
-    'watch', 'ipad', '平板', 'macbook', '笔记本', '音箱', '耳机', 'airpods', 'homepod',
-    '大疆', 'pocket', '相机', '镜头', '键盘', '鼠标', '充电器', '手机壳', '保护壳',
-    '配件', '显示器', '主机', '投影', '手环', '腕表', '手表',
-)
-
-# 四个大类的默认判定关键词（配置文件里可追加）
-_CATEGORY_DEFAULT_KEYWORDS = {
-    'watch': ('watch', '手表', '腕表', '手环', 'iwatch', 'band', 'gt2', 'gt3', 'gt4', 'gt5'),
-    'tablet': ('ipad', '平板', 'matepad', 'pad', 'tab', 'y700', '小新pad', '平板电脑'),
-    'laptop': (
-        'macbook', '笔记本', '游戏本', '轻薄本', '超级本', '电脑', '台式', '主机',
-        '拯救者', '小新', 'thinkpad', 'thinkbook', '机械革命', '极光x', '幻16',
-        '天选', '雷神', '神舟', 'rog', '外星人', 'imac', 'matebook', 'magicbook',
-        'redmibook', '小新air', '小新pro', 'book', 'laptop',
-    ),
-    'smart': (
-        '音箱', '耳机', 'airpods', 'homepod', '相机', '镜头', '键盘', '鼠标',
-        '充电器', '手机壳', '保护壳', '配件', '显示器', '投影', '手柄', '大疆',
-        'pocket', '无人机', '路由器', 'switch', '游戏机', '充电宝', '数据线',
-    ),
-}
+# 四个大类的默认关键词、默认颜色词、默认规格词、默认手机品牌词、默认非手机词，
+# 以及手机强标识与裸型号兜底规则，全部来自 config/brand_rules.txt 的 [默认关键词] /
+# [手机强标识] / [裸型号兜底] 三节；main.py 内不保留任何品牌名硬编码。
 
 _FOLDER_NAMING_SECTIONS = {
     '颜色': 'color',
@@ -2632,104 +2566,83 @@ _FOLDER_BATTERY_RE = (
 # 处理器型号（如 i5-1155G7 / i7-12700H），出现即视为型号结束，避免把 CPU 写进文件夹名
 _FOLDER_CPU_RE = r'(?<![A-Za-z])i[3579](?![A-Za-z0-9])'
 
-# 无品牌词的裸苹果型号（如「13 128 白色 电池效率75%」），带电池信息时按手机处理
-_FOLDER_BARE_APPLE_RE = (
-    r'^(?:iphone\s*|ip\s*)?(?:1[0-9]|xs\s*max|xs|xr|se\d?)\s*(?:pro\s*max|pro|plus|max)?$'
-)
+# 无品牌词的裸型号（如「13 128 白色 电池效率75%」）兜底规则由
+# config/brand_rules.txt 的 [裸型号兜底] 一节提供（正则|品牌），带电池信息时按手机处理
 
 _FOLDER_TRIM_CHARS = ' ,，、-/·:：;；\u3000'
 
-# ─── 品牌识别（品牌表热读取 config/brands.txt，改完立即生效） ───────────────
+# ─── 品牌识别（全部配置化：品牌表/型号库/更新源均热读取 config 目录） ─────────
 # 品牌用于目录分层：保存目录/品类/品牌/商品文件夹名
 # 品牌表格式：每行 `规范品牌名|别名1,别名2`，无别名只写品牌名
 # 匹配时先按品类对应品牌表找，找不到再全表兜底，仍找不到归入「其他」
-_BRAND_DEFAULT_TABLE = {
-    'phone': (
-        ('苹果', ('iphone', 'apple', '苹果')),
-        ('华为', ('华为', 'huawei', 'mate', 'pura', 'nova', 'p90', 'pura90', '畅享', '优畅享')),
-        ('荣耀', ('荣耀', 'honor')),
-        ('红米', ('红米', 'redmi')),
-        ('小米', ('小米', 'xiaomi')),
-        ('OPPO', ('oppo', 'reno', 'find x', 'findx')),
-        ('vivo', ('vivo',)),
-        ('iQOO', ('iqoo',)),
-        ('一加', ('一加', 'oneplus')),
-        ('三星', ('三星', 'samsung', 'galaxy')),
-        ('realme', ('realme', '真我')),
-        ('魅族', ('魅族', 'meizu')),
-        ('努比亚', ('努比亚', 'nubia')),
-        ('中兴', ('中兴', 'zte')),
-        ('摩托罗拉', ('摩托罗拉', 'motorola')),
-        ('诺基亚', ('诺基亚', 'nokia')),
-        ('索尼', ('索尼', 'sony', 'xperia')),
-        ('谷歌', ('谷歌', 'google', 'pixel')),
-        ('黑鲨', ('黑鲨', 'blackshark')),
-    ),
-    'laptop': (
-        ('苹果', ('macbook', 'imac', 'apple', '苹果')),
-        ('联想', ('联想', 'lenovo', 'thinkpad', 'thinkbook', '拯救者', '小新', 'yoga', 'legion')),
-        ('戴尔', ('戴尔', 'dell', 'alienware', '外星人')),
-        ('惠普', ('惠普', 'hp', '光影精灵', '暗影精灵', 'envy')),
-        ('华硕', ('华硕', 'asus', 'rog', '天选', '灵耀')),
-        ('宏碁', ('宏碁', '宏基', 'acer')),
-        ('机械革命', ('机械革命', 'mechrevo')),
-        ('雷神', ('雷神', 'thundeRobot')),
-        ('神舟', ('神舟', 'hasee')),
-        ('微星', ('微星', 'msi')),
-        ('微软', ('微软', 'microsoft', 'surface')),
-        ('华为', ('华为', 'huawei', 'matebook')),
-        ('荣耀', ('荣耀', 'honor', 'magicbook')),
-        ('小米', ('小米', 'xiaomi', 'redmibook')),
-        ('技嘉', ('技嘉', 'gigabyte')),
-        ('七彩虹', ('七彩虹', 'colorful')),
-        ('雷蛇', ('雷蛇', 'razer')),
-        ('东芝', ('东芝', 'toshiba')),
-    ),
-    'tablet': (
-        ('苹果', ('ipad', 'apple', '苹果')),
-        ('华为', ('华为', 'huawei', 'matepad')),
-        ('荣耀', ('荣耀', 'honor')),
-        ('小米', ('小米', 'xiaomi', '小米平板')),
-        ('联想', ('联想', 'lenovo', '小新pad', '拯救者', 'y700')),
-        ('三星', ('三星', 'samsung', 'galaxy')),
-        ('OPPO', ('oppo',)),
-        ('vivo', ('vivo',)),
-        ('realme', ('realme', '真我')),
-        ('红米', ('红米', 'redmi')),
-    ),
-    'watch': (
-        ('苹果', ('apple watch', 'iwatch', 'apple', '苹果')),
-        ('华为', ('华为', 'huawei', 'watch gt', 'watch fit', 'watch ultimate',
-                  'gt2', 'gt3', 'gt4', 'gt5', 'fit2', 'fit3')),
-        ('荣耀', ('荣耀', 'honor')),
-        ('小米', ('小米', 'xiaomi', '手环', 'band')),
-        ('三星', ('三星', 'samsung', 'galaxy watch')),
-        ('佳明', ('佳明', 'garmin')),
-        ('OPPO', ('oppo',)),
-        ('vivo', ('vivo',)),
-        ('华米', ('华米', 'amazfit')),
-        ('颂拓', ('颂拓', 'suunto')),
-        ('小天才', ('小天才',)),
-    ),
-    'other': (
-        ('大疆', ('大疆', 'dji', 'pocket', 'mavic', 'osmo')),
-        ('苹果', ('airpods', 'homepod', 'mac mini', 'apple', '苹果')),
-        ('华为', ('华为', 'huawei', 'freebuds')),
-        ('小米', ('小米', 'xiaomi')),
-        ('索尼', ('索尼', 'sony', 'wh-1000', 'wf-1000')),
-        ('佳能', ('佳能', 'canon')),
-        ('尼康', ('尼康', 'nikon')),
-        ('富士', ('富士', 'fujifilm')),
-        ('任天堂', ('任天堂', 'nintendo', 'switch')),
-        ('罗技', ('罗技', 'logitech')),
-        ('戴森', ('戴森', 'dyson')),
-        ('影石', ('影石', 'insta360')),
-        ('森海塞尔', ('森海塞尔', 'sennheiser')),
-        ('漫步者', ('漫步者', 'edifier')),
-        ('JBL', ('jbl',)),
-        ('Bose', ('bose',)),
-    ),
+# 代码里不再保留任何品牌名/型号硬编码；主文件缺失时自动用同目录 .example 模板兜底
+
+_BRAND_CONFIG_NAME = 'brands.txt'
+_BRAND_CONFIG_EXAMPLE_NAME = 'brands.example.txt'
+_BRAND_MODELS_CONFIG_NAME = 'brands_models.txt'
+_BRAND_MODELS_EXAMPLE_NAME = 'brands_models.example.txt'
+_BRAND_SOURCES_CONFIG_NAME = 'brand_sources.txt'
+_BRAND_SOURCES_EXAMPLE_NAME = 'brand_sources.example.txt'
+_BRAND_RULES_CONFIG_NAME = 'brand_rules.txt'
+_BRAND_RULES_EXAMPLE_NAME = 'brand_rules.example.txt'
+
+# 联网更新参数默认值（brand_sources.txt 的 [参数] 一节可覆盖；环境变量优先级最高）
+_BRAND_SOURCES_DEFAULT_PARAMS = {
+    'update_hours': '24',
+    'retry_minutes': '30',
+    'initial_delay': '120',
+    'max_tokens_per_brand': '800',
+    'user_agent': 'xy-ws-brand-model-updater/1.0',
 }
+
+_BRAND_SOURCES_PARAM_ENV = {
+    'update_hours': 'BRAND_MODEL_UPDATE_HOURS',
+    'retry_minutes': 'BRAND_MODEL_RETRY_MINUTES',
+    'initial_delay': 'BRAND_MODEL_UPDATE_INITIAL_DELAY',
+    'max_tokens_per_brand': 'BRAND_MODEL_MAX_TOKENS_PER_BRAND',
+}
+
+# GitHub API 未认证时每小时 60 次限流；令牌只从环境变量读，避免密钥落盘
+_BRAND_MODEL_TOKEN = os.environ.get('GITHUB_TOKEN', '').strip()
+_BRAND_MODEL_HEADING_RE = re.compile(r'^\*\*([^*]{2,80})\*\*', re.MULTILINE)
+_BRAND_MODEL_PAREN_RE = re.compile(r'[（(][^()（）]*[)）]')
+_BRAND_MODEL_TICK_RE = re.compile(r'`[^`]*`')
+_BRAND_MODEL_TAIL_RE = re.compile(r'[:：*]+$')
+_BRAND_MODEL_INVISIBLE_RE = re.compile('\u200b|\u200c|\u200d|\ufeff')
+_BRAND_MODEL_SLASH_RE = re.compile(r'\s*/\s*')
+# 型号库里的复选框标记（`[ ] 小米 1`）与表格符号，留在词条里既无用又污染配置，读取/写入时一并剔除
+_BRAND_MODEL_CHECKBOX_RE = re.compile(r'\[\s*[xX]?\s*\]')
+_BRAND_MODEL_JUNK_RE = re.compile(r'[\[\]{}<>|]')
+_BRAND_MODEL_QUALIFIER_RE = re.compile(r'\s*(全网通版|移动全网通版|全网通|移动版|5g版|4g版|标准版)\s*$')
+# 本地商品 JSON 抽取型号时的规格过滤：型号里带容量/成色/外观描述就不是型号，直接丢弃
+_LOCAL_MODEL_REJECT_RE = re.compile(
+    r'[+＋%]'
+    r'|\d+\s*(?:g|gb|tb|t|mm|寸|英寸|mah)'
+    r'|电池|成色|边框|屏幕|国行|港版|美版|日版|欧版|有锁|无锁'
+    r'|全套|原装|换过|保修|磕碰|划痕|掉漆|磨损|激活|拆修',
+    re.IGNORECASE,
+)
+# 本地商品描述里的配件/套装/成色字样：出现在型号里说明抽到的是配件而非整机型号
+_LOCAL_MODEL_JUNK_WORD_RE = re.compile(
+    r'耳机|充电|数据线|手机壳|保护壳|贴膜|套餐|单反|套机|镜头|主板|配件|防抖|保养|续航|'
+    r'降噪|入耳|蓝牙|整机|单机|标配|赠品|礼包|延保|碎屏|发票|包装|盒子|说明书|usb'
+    r'|典藏|实拍|深空|远峰|原色|钛金|午夜|星光|暗夜|配色|颜色'
+    r'|银色|金色|黑色|白色|蓝色|绿色|紫色|红色|灰色|粉色|黄色|橙色'
+    r'|20\d\d|第[一二三四五六七八九十\d]+代|[一二三四五六七八九]代'
+    r'|\d+新|九九新|九八新|成色|\d+瓦',
+    re.IGNORECASE,
+)
+_LOCAL_MODEL_MAX_LEN = 24
+_LOCAL_MODEL_MIN_LEN = 3
+_LOCAL_MODEL_LETTER_RE = re.compile(r'[a-z]')
+_BRAND_MODEL_CACHE = {'stamp': None, 'rules': None}
+_BRAND_SOURCES_CACHE = {'stamp': None, 'config': None}
+# 每轮更新内的入口可用性：连不通的入口本轮直接跳过，避免 20 个文件 × 3 个入口反复等超时
+_BRAND_MODEL_ENDPOINT_STATE = {}
+_BRAND_MODEL_UPDATE_LOCK = threading.Lock()
+_BRAND_MODEL_UPDATE_STATE = {'last_result': '', 'last_time': 0.0, 'tokens': 0}
+
+_BRAND_CATEGORY_KEYS = ('phone', 'laptop', 'tablet', 'watch', 'other')
 
 _BRAND_SECTION_KEYS = {
     '手机': 'phone',
@@ -2741,16 +2654,30 @@ _BRAND_SECTION_KEYS = {
 }
 
 _BRAND_CACHE = {'stamp': None, 'rules': None}
+_BRAND_PAIRS_CACHE = {'stamp': None, 'pairs': {}}
+# 品牌规则配置（拼音覆盖 / 手机强标识 / 裸型号兜底 / 默认关键词）同样按签名热读取
+_BRAND_RULES_CACHE = {'stamp': None, 'rules': None}
+
+_BRAND_RULE_SECTIONS = {
+    '拼音覆盖': 'pinyin',
+    '手机强标识': 'strong_phone',
+    '裸型号兜底': 'bare_model',
+    '默认关键词': 'defaults',
+}
 
 
 def _brand_config_file() -> str:
-    """品牌表配置文件路径"""
-    return os.path.join(PathManager.get_config_dir(), 'brands.txt')
+    """品牌表配置文件路径：brands.txt 优先，缺失时用 brands.example.txt 兜底"""
+    config_dir = PathManager.get_config_dir()
+    primary = os.path.join(config_dir, _BRAND_CONFIG_NAME)
+    if os.path.isfile(primary):
+        return primary
+    return os.path.join(config_dir, _BRAND_CONFIG_EXAMPLE_NAME)
 
 
 def _read_brand_config() -> dict:
-    """热读取 config/brands.txt 追加品牌，返回 {品类key: [(品牌, 别名元组), ...]}"""
-    extra = {key: [] for key in ('phone', 'laptop', 'tablet', 'watch', 'other')}
+    """热读取品牌表（brands.txt 缺失时读 brands.example.txt），返回 {品类key: [(品牌, 别名元组), ...]}"""
+    extra = {key: [] for key in _BRAND_CATEGORY_KEYS}
     path = _brand_config_file()
     if not os.path.isfile(path):
         return extra
@@ -2777,42 +2704,723 @@ def _read_brand_config() -> dict:
     return extra
 
 
-def _brand_rules() -> dict:
-    """默认品牌表 + 配置追加品牌，配置项优先；用文件签名(mtime+size)缓存，改文件即失效"""
-    path = _brand_config_file()
+def _brand_rules_config_file() -> str:
+    """品牌规则配置路径：brand_rules.txt 优先，缺失时用 brand_rules.example.txt 兜底"""
+    config_dir = PathManager.get_config_dir()
+    primary = os.path.join(config_dir, _BRAND_RULES_CONFIG_NAME)
+    if os.path.isfile(primary):
+        return primary
+    return os.path.join(config_dir, _BRAND_RULES_EXAMPLE_NAME)
+
+
+def _read_brand_rules_config() -> dict:
+    """热读取品牌规则配置，返回 {pinyin, strong_phone, bare_model, defaults}
+
+    [拼音覆盖]   中文词|全拼|首字母 → pinyin {中文: (全拼, 首字母)}
+    [手机强标识] 一行一个关键词 → strong_phone (小写关键词, ...)
+    [裸型号兜底] 正则|品牌 → bare_model ((正则, 品牌), ...)，品牌取最后一个 | 之后
+    [默认关键词] 类别|词1,词2,… → defaults {类别: [词, ...]}
+    """
+    result = {'pinyin': {}, 'strong_phone': (), 'bare_model': (), 'defaults': {}}
+    path = _brand_rules_config_file()
+    if not os.path.isfile(path):
+        return result
+    pinyin = {}
+    strong = []
+    bare = []
+    defaults = {}
     try:
-        st = os.stat(path)
-        stamp = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        stamp = None
+        current = None
+        with open(path, 'r', encoding='utf-8') as f:
+            for raw in f:
+                line = raw.split('#', 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith('[') and line.endswith(']'):
+                    current = _BRAND_RULE_SECTIONS.get(line[1:-1].strip())
+                    continue
+                if current == 'pinyin':
+                    parts = [p.strip() for p in line.split('|')]
+                    if len(parts) >= 3 and parts[0]:
+                        pinyin[parts[0]] = (parts[1], parts[2])
+                elif current == 'strong_phone':
+                    strong.append(line.lower())
+                elif current == 'bare_model':
+                    pattern, _, brand = line.rpartition('|')
+                    if pattern.strip() and brand.strip():
+                        bare.append((pattern.strip(), brand.strip()))
+                elif current == 'defaults':
+                    key, _, words = line.partition('|')
+                    items = [w.strip().lower() for w in words.split(',') if w.strip()]
+                    if key.strip() and items:
+                        defaults[key.strip().lower()] = items
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brand_rules] 读取配置失败: {type(e).__name__}: {e}')
+    result['pinyin'] = pinyin
+    result['strong_phone'] = tuple(strong)
+    result['bare_model'] = tuple(bare)
+    result['defaults'] = defaults
+    return result
+
+
+def _brand_rule_config() -> dict:
+    """品牌规则配置缓存读取：文件签名（mtime_ns + size）不变直接复用，改完保存即生效"""
+    path = _brand_rules_config_file()
+    stamp = _config_stamp(path)
+    cached = _BRAND_RULES_CACHE
+    if cached['rules'] is not None and cached['stamp'] == stamp:
+        return cached['rules']
+    rules = _read_brand_rules_config()
+    compiled = []
+    for pattern, brand in rules['bare_model']:
+        try:
+            compiled.append((re.compile(pattern, re.IGNORECASE), brand))
+        except re.error as e:
+            log_print(f'[brand_rules] 裸型号正则无效已跳过: {pattern} ({e})')
+    rules['bare_model_re'] = tuple(compiled)
+    cached['stamp'] = stamp
+    cached['rules'] = rules
+    return rules
+
+
+def _bare_model_brand(model: str) -> str:
+    """裸型号（描述里没写品牌）按配置规则兜底判品牌，如 `13 128 白色` → 苹果"""
+    model = str(model or '').strip()
+    if not model:
+        return ''
+    for pattern, brand in _brand_rule_config()['bare_model_re']:
+        if pattern.match(model):
+            return brand
+    return ''
+
+
+def _brand_models_config_file() -> str:
+    """型号词条写入路径（联网自动生成，也可手工编辑；与 brands.txt 同构）"""
+    return os.path.join(PathManager.get_config_dir(), _BRAND_MODELS_CONFIG_NAME)
+
+
+def _brand_models_read_file() -> str:
+    """型号词条读取路径：brands_models.txt 优先，缺失时用 brands_models.example.txt 兜底"""
+    config_dir = PathManager.get_config_dir()
+    primary = os.path.join(config_dir, _BRAND_MODELS_CONFIG_NAME)
+    if os.path.isfile(primary):
+        return primary
+    return os.path.join(config_dir, _BRAND_MODELS_EXAMPLE_NAME)
+
+
+def _read_brand_models_config() -> dict:
+    """热读取型号词条文件，返回 {品类key: {品牌: [型号词条, ...]}}"""
+    models = {key: {} for key in _BRAND_CATEGORY_KEYS}
+    path = _brand_models_read_file()
+    if not os.path.isfile(path):
+        return models
+    try:
+        current = None
+        with open(path, 'r', encoding='utf-8') as f:
+            for raw in f:
+                line = raw.split('#', 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith('[') and line.endswith(']'):
+                    current = _BRAND_SECTION_KEYS.get(line[1:-1].strip())
+                    continue
+                if not current:
+                    continue
+                name, _, token_text = line.partition('|')
+                name = name.strip()
+                tokens = [t.strip().lower() for t in token_text.split(',') if t.strip()]
+                tokens = [_BRAND_MODEL_CHECKBOX_RE.sub(' ', t).strip() for t in tokens]
+                tokens = [t for t in tokens if t and not _BRAND_MODEL_JUNK_RE.search(t)]
+                if not name or not tokens:
+                    continue
+                models[current].setdefault(name, []).extend(tokens)
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brands_models] 读取配置失败: {type(e).__name__}: {e}')
+    return models
+
+
+def _brand_sources_config_file() -> str:
+    """更新源配置文件路径：brand_sources.txt 优先，缺失时用 brand_sources.example.txt 兜底"""
+    config_dir = PathManager.get_config_dir()
+    primary = os.path.join(config_dir, _BRAND_SOURCES_CONFIG_NAME)
+    if os.path.isfile(primary):
+        return primary
+    return os.path.join(config_dir, _BRAND_SOURCES_EXAMPLE_NAME)
+
+
+def _read_brand_sources_config() -> dict:
+    """热读取更新源配置，返回 {sources, urls, params, strip_words}，按文件签名缓存
+
+    [数据源] 文件名|默认品牌   [入口] 下载模板（含 {name}）   [参数] 键|值
+    [清洗词] 型号标题里要剥掉的品牌名前缀（英文/中文各一行或逗号分隔）
+    环境变量优先级最高，便于临时覆盖更新周期等参数。
+    """
+    path = _brand_sources_config_file()
+    stamp = (path, _config_stamp(path))
+    cached = _BRAND_SOURCES_CACHE
+    if cached['config'] is not None and cached['stamp'] == stamp:
+        return cached['config']
+    config = {
+        'sources': [],
+        'urls': [],
+        'params': dict(_BRAND_SOURCES_DEFAULT_PARAMS),
+        'strip_words': [],
+    }
+    if not os.path.isfile(path):
+        return config
+    try:
+        section = ''
+        with open(path, 'r', encoding='utf-8') as f:
+            for raw in f:
+                line = raw.split('#', 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith('[') and line.endswith(']'):
+                    section = line[1:-1].strip()
+                    continue
+                if section == '数据源':
+                    name, _, brand = line.partition('|')
+                    if name.strip() and brand.strip():
+                        config['sources'].append((name.strip(), brand.strip()))
+                elif section == '入口':
+                    if '{name}' in line:
+                        config['urls'].append(line)
+                elif section == '参数':
+                    key, _, value = line.partition('|')
+                    if key.strip() and value.strip():
+                        config['params'][key.strip()] = value.strip()
+                elif section in ('清洗词', '标题清洗词'):
+                    for word in line.replace(',', ' ').split():
+                        config['strip_words'].append(word.lower())
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brands_models] 读取更新源配置失败: {type(e).__name__}: {e}')
+    for key, env_name in _BRAND_SOURCES_PARAM_ENV.items():
+        env_value = os.environ.get(env_name, '').strip()
+        if env_value:
+            config['params'][key] = env_value
+    cached['stamp'] = stamp
+    cached['config'] = config
+    return config
+
+
+def _brand_update_params() -> dict:
+    """联网更新参数（整数化 + 下限保护），每次调用都热读取，改配置无需重启"""
+    raw = _read_brand_sources_config()['params']
+
+    def _to_int(key: str, default: int, minimum: int) -> int:
+        try:
+            return max(minimum, int(str(raw.get(key, default)).strip()))
+        except (TypeError, ValueError):
+            return default
+
+    user_agent = str(raw.get('user_agent') or '').strip()
+    return {
+        'update_hours': _to_int('update_hours', 24, 1),
+        'retry_minutes': _to_int('retry_minutes', 30, 1),
+        'initial_delay': _to_int('initial_delay', 120, 0),
+        'max_tokens_per_brand': _to_int('max_tokens_per_brand', 800, 1),
+        'user_agent': user_agent or _BRAND_SOURCES_DEFAULT_PARAMS['user_agent'],
+    }
+
+
+def _brand_strip_words() -> tuple:
+    """型号标题清洗词（品牌名/英文名），按长度降序剥，长词先剥避免残留"""
+    words = _read_brand_sources_config()['strip_words']
+    return tuple(sorted((w for w in words if w), key=len, reverse=True))
+
+
+def _merge_model_index(base: dict, extra: dict) -> dict:
+    """合并型号词条表：同一词条只归第一个声明的品牌，先到先得"""
+    merged = {}
+    claimed = set()
+    for source in (base, extra):
+        for brand, tokens in source.items():
+            kept = merged.setdefault(brand, [])
+            for token in tokens:
+                token = str(token or '').strip().lower()
+                if not token or token in claimed:
+                    continue
+                claimed.add(token)
+                kept.append(token)
+    return merged
+
+
+def _merge_token_lists(base, extra) -> list:
+    """同一品牌的词条并集：原有顺序在前、只追加新词条，避免单次抓取漏源就把已有词条冲掉"""
+    kept = []
+    seen = set()
+    for token in list(base) + list(extra):
+        token = str(token or '').strip().lower()
+        if not token or token in seen or _BRAND_MODEL_JUNK_RE.search(token):
+            continue
+        seen.add(token)
+        kept.append(token)
+    return kept
+
+
+def _read_brand_model_priority() -> tuple:
+    """读取型号词条文件 [优先级] 一节：同一型号被多个品牌声明时按此顺序归属
+
+    例如 `x30` 同时被 vivo 与荣耀收录，vivo 排在荣耀前面时裸写 `X30` 判给 vivo；
+    商品描述里写了「荣耀X30」则先命中品牌别名，仍按荣耀，不受此表影响。
+    """
+    path = _brand_models_read_file()
+    if not os.path.isfile(path):
+        return ()
+    names = []
+    try:
+        in_section = False
+        with open(path, 'r', encoding='utf-8') as f:
+            for raw in f:
+                line = raw.split('#', 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith('[') and line.endswith(']'):
+                    in_section = line[1:-1].strip() == '优先级'
+                    continue
+                if not in_section:
+                    continue
+                for name in line.replace(',', ' ').split():
+                    if name and name not in names:
+                        names.append(name)
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brands_models] 读取优先级失败: {type(e).__name__}: {e}')
+    return tuple(names)
+
+
+def _merge_brand_models(base: dict, extra: dict) -> dict:
+    """品牌词条增量合并：原有品牌顺序保留（含手工补充），抓取到的新品牌追加在后"""
+    merged = {}
+    for brand, tokens in base.items():
+        merged[brand] = _merge_token_lists(tokens, ())
+    for brand, tokens in extra.items():
+        merged[brand] = _merge_token_lists(merged.get(brand, ()), tokens)
+    return merged
+
+
+def _brand_model_rules() -> dict:
+    """型号词条表（完全来自 brands_models.txt），[优先级] 决定同名词条归属，按文件签名缓存"""
+    path = _brand_models_read_file()
+    stamp = _config_stamp(path)
+    cached = _BRAND_MODEL_CACHE
+    if cached['rules'] is not None and cached['stamp'] == stamp:
+        return cached['rules']
+    file_models = _read_brand_models_config()
+    priority = _read_brand_model_priority()
+    rules = {}
+    for key in _BRAND_CATEGORY_KEYS:
+        models = file_models.get(key, {})
+        ordered = {}
+        for brand in priority:
+            if brand in models:
+                ordered[brand] = models[brand]
+        for brand, tokens in models.items():
+            ordered.setdefault(brand, tokens)
+        rules[key] = _merge_model_index(ordered, {})
+    cached['stamp'] = stamp
+    cached['rules'] = rules
+    return rules
+
+
+def _attach_model_tokens(entries, models: dict) -> tuple:
+    """把型号词条挂到对应品牌条目上，返回 (品牌, 别名元组, 型号元组)"""
+    result = []
+    pending = {name: tuple(tokens) for name, tokens in models.items() if tokens}
+    for name, aliases in entries:
+        result.append((name, tuple(aliases), pending.pop(name, ())))
+    for name, tokens in pending.items():
+        result.append((name, (name.lower(),), tokens))
+    return tuple(result)
+
+
+def _brand_rules() -> dict:
+    """品牌表（brands.txt）+ 型号词条（brands_models.txt），两个文件签名变化即失效"""
+    stamp = (_config_stamp(_brand_config_file()), _config_stamp(_brand_models_read_file()))
     if _BRAND_CACHE['rules'] is not None and _BRAND_CACHE['stamp'] == stamp:
         return _BRAND_CACHE['rules']
-    extra = _read_brand_config()
+    entries_all = _read_brand_config()
+    models = _brand_model_rules()
     merged = {}
-    for key in ('phone', 'laptop', 'tablet', 'watch', 'other'):
-        merged[key] = tuple(extra.get(key, ())) + tuple(_BRAND_DEFAULT_TABLE.get(key, ()))
+    for key in _BRAND_CATEGORY_KEYS:
+        merged[key] = _attach_model_tokens(tuple(entries_all.get(key, ())), models.get(key, {}))
     _BRAND_CACHE['stamp'] = stamp
     _BRAND_CACHE['rules'] = merged
     return merged
 
 
-def _brand_match_pairs(entries) -> list:
-    """把品牌表展开成 (别名, 品牌) 并按别名长度降序，保证「watch gt」先于「watch」命中
+def _brand_token_hit(token: str, lower: str, compact: str = '') -> bool:
+    """型号词条命中判定：纯别名走子串，带数字的型号词条必须数字边界完整
 
-    中文别名额外补一份拼音全拼（红米→hongmi、华为→huawei），
-    这样描述里写英文拼音也能识别出品牌，与拼音搜索口径保持一致。
+    `x30` 命中 `x30` / `x30pro`，但不命中 `x300`；`s24` 同理不会命中 `s240`。
+    空格不敏感：型号库常写 `watch gt5`，商品描述可能写 `watchgt5` 或
+    `watch GT 5`，两边都去掉空格再比一次即可互相命中；
+    反方向同理（型号库写 `magic8`、描述写 `Magic 8`），字母与数字交界处允许空白。
+    先用子串预筛（C 层字符串比较）挡掉绝大多数词条，再对候选跑正则，
+    避免上千条词条每次都重新编译正则拖慢整条标注链路。
+    """
+    if not token:
+        return False
+    token_compact = token.replace(' ', '')
+    if token not in lower and not (compact and token_compact in compact):
+        return False
+    if not any(ch.isdigit() for ch in token):
+        return True
+    escaped = re.escape(token)
+    pattern = r'(?<![a-z0-9])' + escaped + r'(?!\d)'
+    if re.search(pattern, lower) is not None:
+        return True
+    # 词条无空格、描述有空格（magic8 vs Magic 8 16+512G）：在字母数字交界允许空白
+    spaced = re.sub(r'([a-z])([0-9])',
+                    lambda m: m.group(1) + r'(?:\s*)' + m.group(2), escaped)
+    if spaced != escaped:
+        spaced_pattern = r'(?<![a-z0-9])' + spaced + r'(?!\d)'
+        if re.search(spaced_pattern, lower) is not None:
+            return True
+    if not compact:
+        return False
+    pattern = r'(?<![a-z0-9])' + re.escape(token_compact)
+    if ' ' in token:
+        # 词组词条（watch gt 5 / mate 70）本身够长，紧凑文本后常紧跟容量（46mm、128g），
+        # 只校验前边界，避免 `(?!\d)` 把 `watchgt5 46mm` 挡掉
+        return re.search(pattern, compact) is not None
+    return re.search(pattern + r'(?!\d)', compact) is not None
+
+
+def _brand_match_pairs(entries) -> list:
+    """把品牌表展开成 (别名, 品牌, 是否型号词条)
+
+    排序分两段：品牌别名在前（按长度降序），型号词条在后（按长度降序），
+    保证「荣耀X30」先命中「荣耀」而不是被型号词条 X30 判成 vivo；
+    中文别名额外补一份拼音全拼（红米→hongmi、华为→huawei），与拼音搜索口径一致。
     """
     pairs = []
-    for name, aliases in entries:
+    for item in entries:
+        name = item[0]
+        aliases = item[1] if len(item) > 1 else ()
+        tokens = item[2] if len(item) > 2 else ()
         for alias in aliases:
             if not alias:
                 continue
-            pairs.append((alias, name))
+            pairs.append((alias, name, False))
             pinyin = _pinyin_full(alias)
             if pinyin and pinyin != alias.lower():
-                pairs.append((pinyin, name))
-    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+                pairs.append((pinyin, name, False))
+        for token in tokens:
+            if not token:
+                continue
+            pairs.append((token, name, True))
+    pairs.sort(key=lambda entry: (1 if entry[2] else 0, -len(entry[0])))
     return pairs
+
+
+def _brand_pairs_for(key: str, rules: dict) -> list:
+    """按品牌表缓存展开后的匹配对，避免每条商品描述都重算上千条型号词条"""
+    cache = _BRAND_PAIRS_CACHE
+    stamp = _BRAND_CACHE['stamp']
+    if cache['stamp'] != stamp:
+        cache['stamp'] = stamp
+        cache['pairs'] = {}
+    cache_key = (id(rules), key)
+    pairs = cache['pairs'].get(cache_key)
+    if pairs is None:
+        pairs = _brand_match_pairs(rules.get(key, ()))
+        cache['pairs'][cache_key] = pairs
+    return pairs
+
+
+def _brand_model_heading_brand(heading: str, default_brand: str) -> str:
+    """型号标题自带品牌（Redmi K70 / Galaxy S24）时以标题为准，否则用文件默认品牌"""
+    lower = str(heading or '').lower()
+    brand = default_brand
+    best_len = 0
+    for entry in _brand_rules().get('phone', ()):
+        name = entry[0]
+        aliases = entry[1] if len(entry) > 1 else ()
+        for alias in aliases:
+            if alias and alias in lower and len(alias) > best_len:
+                best_len = len(alias)
+                brand = name
+    return brand
+
+
+def _brand_model_tokens(heading: str, default_brand: str) -> tuple:
+    """把一个型号标题拆成 (品牌, 型号词条)：剥掉代号括号、品牌前缀和版本后缀
+
+    `**vivo X30 Pro (`PD1938`):**` → 品牌 vivo、词条 `x30 pro`；
+    只保留带数字的型号词，避免把「Pro」「Ultra」这类通用后缀当品牌依据；
+    一行写多个型号（`Cool 9 / 酷派 Cool 9s`）时按 `/` 拆开各自入库。
+    """
+    brand = _brand_model_heading_brand(heading, default_brand)
+    text = _BRAND_MODEL_INVISIBLE_RE.sub('', heading)
+    text = _BRAND_MODEL_CHECKBOX_RE.sub(' ', text)
+    text = _BRAND_MODEL_TICK_RE.sub(' ', text)
+    text = _BRAND_MODEL_PAREN_RE.sub(' ', text)
+    text = _BRAND_MODEL_TAIL_RE.sub('', text)
+    text = re.sub(r'\s+', ' ', text).strip().lower()
+    strip_words = _brand_strip_words()
+    tokens = []
+    for part in _BRAND_MODEL_SLASH_RE.split(text):
+        part = part.strip()
+        if not part:
+            continue
+        changed = True
+        while changed:
+            changed = False
+            for word in strip_words:
+                if part.startswith(word):
+                    part = part[len(word):].lstrip(' -')
+                    changed = True
+                    break
+        part = _BRAND_MODEL_QUALIFIER_RE.sub('', part).strip()
+        if len(part) < 2 or len(part) > 40 or not any(ch.isdigit() for ch in part):
+            continue
+        if part[0].isdigit():
+            # 剥掉品牌后只剩「5 Pro」这种纯数字开头片段，做品牌依据会大面积误判，直接丢弃
+            continue
+        if part not in tokens:
+            tokens.append(part)
+    return brand, tuple(tokens)
+
+
+def _brand_model_parse_markdown(text: str, default_brand: str) -> dict:
+    """解析型号库 Markdown 标题，返回 {品牌: [型号词条, ...]}"""
+    parsed = {}
+    for heading in _BRAND_MODEL_HEADING_RE.findall(str(text or '')):
+        brand, tokens = _brand_model_tokens(heading, default_brand)
+        if not tokens:
+            continue
+        bucket = parsed.setdefault(brand, [])
+        for token in tokens:
+            if token not in bucket:
+                bucket.append(token)
+    return parsed
+
+
+def _brand_alias_list(brand: str) -> tuple:
+    """取某品牌在品牌表里的全部别名（跨品类合并，按长度降序便于前缀剥离）"""
+    aliases = []
+    for entries in _brand_rules().values():
+        for entry in entries:
+            if entry[0] != brand:
+                continue
+            for alias in (entry[1] if len(entry) > 1 else ()):
+                if alias and alias not in aliases:
+                    aliases.append(alias)
+    return tuple(sorted(aliases, key=len, reverse=True))
+
+
+def _brand_model_parse_local_json() -> dict:
+    """从 file/ 商品 JSON 的商品描述里抽取型号词条，返回 {品牌: [型号词条, ...]}
+
+    数据来源就是 file/ 目录里实际在售的商品 JSON（排除 _cache 快照）：先用页面同款
+    `_product_meta()` 拿到品牌与品类，再把型号清洗成词条，让「店里真实卖过的型号」
+    自动沉淀进型号库，与联网抓取的最新型号库合并，热读取后立即生效。
+    """
+    parsed = {}
+    for path in _iter_product_json_files():
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (OSError, ValueError, json.JSONDecodeError) as e:  # [HANDLED]
+            _swallow_exc(f'本地型号抽取读取失败 {os.path.basename(path)}', e)
+            continue
+        items = data.get('商品列表') if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            line = str(item.get('商品描述') or '').split('\n', 1)[0].strip()
+            if not line:
+                continue
+            meta = _product_meta(line)
+            brand = meta.get('_brand') or ''
+            if not brand or brand == _PRODUCT_BRAND_UNKNOWN:
+                continue
+            model = _pretty_model(_folder_model(line, _folder_rules()))
+            if not model or _LOCAL_MODEL_REJECT_RE.search(model):
+                continue
+            aliases = _brand_alias_list(brand)
+            _, tokens = _brand_model_tokens(model, brand)
+            for token in tokens:
+                token = str(token or '').strip().lower()
+                for word in aliases:
+                    if token.startswith(word):
+                        token = token[len(word):].lstrip(' -')
+                if not token or token[0].isdigit():
+                    # 品牌别名剥离后只剩数字（16 Pro Max / 50 Pro）无法跨品牌区分，不入库
+                    continue
+                if len(token) < _LOCAL_MODEL_MIN_LEN or len(token) > _LOCAL_MODEL_MAX_LEN:
+                    continue
+                if not _LOCAL_MODEL_LETTER_RE.search(token):
+                    # 纯中文/纯数字型号（第6代 / 妙控鼠标2）太泛，命中面过大，不入库
+                    continue
+                if _LOCAL_MODEL_JUNK_WORD_RE.search(token):
+                    continue
+                if any(alias in token for alias in aliases):
+                    # 型号里又夹着品牌词（决色 vivo x200 / vivo 120瓦）说明抽到的是配件或套装
+                    continue
+                bucket = parsed.setdefault(brand, [])
+                if token not in bucket:
+                    bucket.append(token)
+    return parsed
+
+
+def _brand_model_fetch_text(filename: str) -> str:
+    """按配置里的入口顺序下载型号库原文（原始文件 → CDN → GitHub API），全部失败返回空串
+
+    三个入口内容同源，任一可用即可；GitHub API 未认证时每小时 60 次限流，
+    因此放在最后兜底，并支持通过环境变量 GITHUB_TOKEN 提升配额。
+    """
+    sources = _read_brand_sources_config()
+    user_agent = _brand_update_params()['user_agent']
+    last_err = ''
+    for template in sources['urls']:
+        if _BRAND_MODEL_ENDPOINT_STATE.get(template) == 'dead':
+            continue
+        url = template.format(name=urllib.parse.quote(filename))
+        headers = {'User-Agent': user_agent}
+        if 'api.github.com' in template:
+            headers['Accept'] = 'application/vnd.github.raw'
+            if _BRAND_MODEL_TOKEN:
+                headers['Authorization'] = f'Bearer {_BRAND_MODEL_TOKEN}'
+        req = urllib.request.Request(url, headers=headers)
+        resp, err = safe_urlopen(req)
+        if resp is None:
+            last_err = err or '未知错误'
+            if 'HTTPError' not in last_err:
+                # 连不通（DNS/连接重置/超时）本轮不再尝试该入口；403 限流属可达入口，保留待下轮重试
+                _BRAND_MODEL_ENDPOINT_STATE[template] = 'dead'
+            continue
+        try:
+            with resp:
+                body = resp.read().decode('utf-8', 'replace')
+        except Exception as e:  # [HANDLED]
+            last_err = f'{type(e).__name__}: {e}'
+            continue
+        if body.lstrip().startswith('#'):
+            _BRAND_MODEL_ENDPOINT_STATE[template] = 'ok'
+            return body
+        last_err = '返回内容不是型号库原文'
+    log_print(f'[brands_models] 下载失败 {filename}: {last_err[:120]}')
+    return ''
+
+
+def _write_brand_models_file(models: dict) -> int:
+    """型号词条写入 config/brands_models.txt（原子替换），返回写入词条数
+
+    [优先级] 一节从现有文件读回后原样保留，保证手工调整的同名型号归属不会被联网更新冲掉。
+    """
+    lines = [
+        '# 手机型号 → 品牌词条：file/ 商品 JSON + 联网型号库自动生成，也可手工补充',
+        '# 格式：品牌|型号1,型号2（同一型号被多个品牌声明时按 [优先级] 顺序归属）',
+    ]
+    priority = _read_brand_model_priority()
+    if priority:
+        lines.append('[优先级]')
+        lines.append(' '.join(priority))
+    lines.append('[手机]')
+    count = 0
+    max_tokens = _brand_update_params()['max_tokens_per_brand']
+    for brand, tokens in models.items():
+        kept = tokens[:max_tokens]
+        if not kept:
+            continue
+        lines.append(f'{brand}|' + ','.join(kept))
+        count += len(kept)
+    path = _brand_models_config_file()
+    tmp_path = path + '.tmp'
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + '\n')
+        os.replace(tmp_path, path)
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brands_models] 写入失败: {type(e).__name__}: {e}')
+        return 0
+    return count
+
+
+def _invalidate_brand_caches() -> None:
+    """品牌相关配置变化后清空品牌/规则/商品元数据缓存，下一次读取即按新配置生效"""
+    _BRAND_MODEL_CACHE['stamp'] = None
+    _BRAND_MODEL_CACHE['rules'] = None
+    _BRAND_CACHE['stamp'] = None
+    _BRAND_CACHE['rules'] = None
+    _BRAND_PAIRS_CACHE['stamp'] = None
+    _BRAND_PAIRS_CACHE['pairs'] = {}
+    _BRAND_RULES_CACHE['stamp'] = None
+    _BRAND_RULES_CACHE['rules'] = None
+    _PRODUCT_META_CACHE['sig'] = None
+    _PRODUCT_META_CACHE['items'].clear()
+
+
+def _update_brand_models_once() -> str:
+    """抓取公开手机型号库并刷新 brands_models.txt，返回 ok / failed / busy"""
+    if not _BRAND_MODEL_UPDATE_LOCK.acquire(blocking=False):
+        return 'busy'
+    try:
+        _BRAND_MODEL_ENDPOINT_STATE.clear()
+        sources = _read_brand_sources_config()['sources']
+        if not sources:
+            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'
+            log_print('[brands_models] 联网更新跳过：更新源配置为空')
+            return 'failed'
+        models = {}
+        ok_sources = 0
+        for filename, default_brand in sources:
+            body = _brand_model_fetch_text(filename)
+            if not body or not body.lstrip().startswith('#'):
+                continue
+            parsed = _brand_model_parse_markdown(body, default_brand)
+            if not parsed:
+                continue
+            ok_sources += 1
+            for brand, tokens in parsed.items():
+                models.setdefault(brand, []).extend(tokens)
+        # 本地商品 JSON 与联网型号库同为数据源：联网失败时本地词条仍能落盘，识别能力不回退
+        local_models = _brand_model_parse_local_json()
+        local_total = sum(len(tokens) for tokens in local_models.values())
+        if ok_sources == 0 and not local_models:
+            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'
+            log_print('[brands_models] 联网更新失败：无可用数据源，保留现有词条')
+            return 'failed'
+        existing = _read_brand_models_config().get('phone', {})
+        models = _merge_brand_models(existing, models)
+        if local_models:
+            models = _merge_brand_models(models, local_models)
+        total = _write_brand_models_file(models)
+        if total == 0:
+            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'
+            log_print('[brands_models] 联网更新失败：解析结果为空，保留现有词条')
+            return 'failed'
+        _invalidate_brand_caches()
+        _BRAND_MODEL_UPDATE_STATE['last_result'] = 'ok'
+        _BRAND_MODEL_UPDATE_STATE['last_time'] = time.time()
+        _BRAND_MODEL_UPDATE_STATE['tokens'] = total
+        log_print(f'[brands_models] 更新成功：联网 {ok_sources} 个数据源，'
+                  f'本地商品 JSON 贡献 {local_total} 条，合计 {total} 条型号词条')
+        return 'ok'
+    finally:
+        _BRAND_MODEL_UPDATE_LOCK.release()
+
+
+async def _brand_model_update_loop() -> None:
+    """后台定时更新型号词条：启动延迟一次，之后按配置的刷新周期轮询"""
+    loop = asyncio.get_running_loop()
+    params = _brand_update_params()
+    await asyncio.sleep(params['initial_delay'])
+    while True:
+        params = _brand_update_params()
+        result = 'failed'
+        try:
+            result = await loop.run_in_executor(_blocking_io_executor, _update_brand_models_once)
+        except Exception as e:  # [HANDLED]
+            log_print(f'[brands_models] 定时更新异常: {type(e).__name__}: {e}')
+        # 成功按配置周期刷新，失败（断网/限流）按较短周期重试，最多不超过正式周期
+        success_wait = params['update_hours'] * 3600
+        retry_wait = min(params['retry_minutes'] * 60, success_wait)
+        await asyncio.sleep(success_wait if result == 'ok' else retry_wait)
 
 
 def _product_brand(text: str, category: str = '', rules: Optional[dict] = None) -> str:
@@ -2829,13 +3437,16 @@ def _product_brand(text: str, category: str = '', rules: Optional[dict] = None) 
     keys = [category_key] + [k for k in ('phone', 'laptop', 'tablet', 'watch', 'other')
                              if k != category_key]
     for key in keys:
-        for alias, name in _brand_match_pairs(rules.get(key, ())):
-            if alias in lower:
+        compact = lower.replace(' ', '')
+        for alias, name, is_model in _brand_pairs_for(key, rules):
+            hit = _brand_token_hit(alias, lower, compact) if is_model else alias in lower
+            if hit:
                 return name
     if category == _PRODUCT_CATEGORY_PHONE:
         model = _pretty_model(_folder_model(text, _folder_rules()))
-        if model and re.match(_FOLDER_BARE_APPLE_RE, model.strip(), re.IGNORECASE):
-            return '苹果'
+        brand = _bare_model_brand(model)
+        if brand:
+            return brand
     return ''
 
 
@@ -2860,7 +3471,9 @@ def _brand_aliases_text(brand: str, category: str = '') -> str:
                              if k != category_key]
     for key in keys:
         aliases = []
-        for name, alias_list in rules.get(key, ()):
+        for entry in rules.get(key, ()):
+            name = entry[0]
+            alias_list = entry[1] if len(entry) > 1 else ()
             if name == brand:
                 aliases.extend(alias_list)
         if aliases:
@@ -2942,24 +3555,22 @@ def _folder_rules() -> dict:
     优先返回缓存；配置文件签名变化（改完保存）才重新读盘刷新缓存，
     「改配置即生效」的热更新语义保持不变。
     """
-    stamp = _config_stamp(_folder_naming_config_file())
+    stamp = (_config_stamp(_folder_naming_config_file()), _config_stamp(_brand_rules_config_file()))
     cached = _FOLDER_RULES_CACHE
     if cached['rules'] is not None and cached['stamp'] == stamp:
         return cached['rules']
     cfg = _read_folder_naming_config()
+    defaults = _brand_rule_config()['defaults']
 
     def _merged(defaults, key):
         base = [str(x).lower() for x in defaults]
         return tuple(base + [x for x in cfg.get(key, []) if x not in base])
 
-    rules = {
-        'spec': _merged(_FOLDER_DEFAULT_SPEC_KEYWORDS, 'spec'),
-        'color': _merged(_FOLDER_DEFAULT_COLOR_KEYWORDS, 'color'),
-        'phone': _merged(_FOLDER_DEFAULT_PHONE_KEYWORDS, 'phone'),
-        'non_phone': _merged(_FOLDER_DEFAULT_NON_PHONE_KEYWORDS, 'non_phone'),
-    }
+    rules = {}
+    for key in ('spec', 'color', 'phone', 'non_phone'):
+        rules[key] = _merged(defaults.get(key, ()), key)
     for key in _CATEGORY_MATCH_ORDER:
-        rules[key] = _merged(_CATEGORY_DEFAULT_KEYWORDS[key], key)
+        rules[key] = _merged(defaults.get(key, ()), key)
     cached['stamp'] = stamp
     cached['rules'] = rules
     return rules
@@ -3037,6 +3648,36 @@ _CATEGORY_KEY_TO_NAME = {
     'smart': _PRODUCT_CATEGORY_SMART,
 }
 
+_BRAND_SECTION_TO_CATEGORY = {
+    'phone': _PRODUCT_CATEGORY_PHONE,
+    'laptop': _PRODUCT_CATEGORY_LAPTOP,
+    'tablet': _PRODUCT_CATEGORY_TABLET,
+    'watch': _PRODUCT_CATEGORY_WATCH,
+    'other': _PRODUCT_CATEGORY_SMART,
+}
+
+_ASCII_ALNUM_RE = re.compile(r'[a-z0-9]')
+
+
+def _category_keyword_pos(keyword, lower: str) -> int:
+    """返回品类关键词在描述中的首个命中位置，未命中返回 -1
+
+    纯 ASCII 关键词要求左边界干净：`pad` 不再命中 `thinkpad`、`pro` 不再命中
+    `gopro`，避免 ThinkPad 被判成平板、GoPro 被判成手机；右边界不加约束，
+    `fold` 仍能命中 `fold7`。中文关键词按子串匹配，不做边界处理。
+    """
+    keyword = str(keyword or '')
+    if not keyword:
+        return -1
+    if not keyword.isascii():
+        return lower.find(keyword)
+    start = lower.find(keyword)
+    while start >= 0:
+        if start == 0 or not _ASCII_ALNUM_RE.match(lower[start - 1]):
+            return start
+        start = lower.find(keyword, start + 1)
+    return -1
+
 
 def _category_spec_marker_pos(text: str, rules: dict) -> int:
     """返回描述里第一个规格词的位置：容量 / 电池 / 颜色 / 成色版本，未命中返回 -1"""
@@ -3060,7 +3701,11 @@ def _category_is_smart(source: str, lower: str, rules: dict) -> bool:
     出现在容量 / 电池 / 成色之后的配件词多为手机成色备注
     （如「换过第三方镜头」「有原装充电器」），不能据此把手机判成「其他」。
     """
-    hits = [lower.find(kw) for kw in rules.get('smart', ()) if kw in lower]
+    hits = []
+    for kw in rules.get('smart', ()):
+        pos = _category_keyword_pos(kw, lower)
+        if pos >= 0:
+            hits.append(pos)
     if not hits:
         return False
     marker = _category_spec_marker_pos(source, rules)
@@ -3078,26 +3723,66 @@ def _product_category(text: str, rules: Optional[dict] = None, model: str = '') 
     source = str(text or '')
     lower = source.lower()
     rules = rules or _folder_rules()
-    if any(kw in lower for kw in _CATEGORY_STRONG_PHONE_KEYWORDS):
+    if any(kw in lower for kw in _brand_rule_config()['strong_phone']):
         return _PRODUCT_CATEGORY_PHONE
     for key in _CATEGORY_MATCH_ORDER:
         if key == 'smart':
             continue
-        if any(kw in lower for kw in rules.get(key, ())):
+        if any(_category_keyword_pos(kw, lower) >= 0 for kw in rules.get(key, ())):
             return _CATEGORY_KEY_TO_NAME[key]
     if _category_is_smart(source, lower, rules):
         return _PRODUCT_CATEGORY_SMART
     if re.search(_FOLDER_CAPACITY_RE, source, re.IGNORECASE) \
             and re.search(_FOLDER_BATTERY_RE, source):
         return _PRODUCT_CATEGORY_PHONE
-    if any(kw in lower for kw in rules['phone']):
+    if any(_category_keyword_pos(kw, lower) >= 0 for kw in rules['phone']):
         return _PRODUCT_CATEGORY_PHONE
     if not model:
         model = _pretty_model(_folder_model(source, rules))
-    if model and re.match(_FOLDER_BARE_APPLE_RE, str(model).strip(), re.IGNORECASE) \
-            and re.search(_FOLDER_BATTERY_RE, source):
+    if model and re.search(_FOLDER_BATTERY_RE, source) and _bare_model_brand(model):
         return _PRODUCT_CATEGORY_PHONE
     return _PRODUCT_CATEGORY_SMART
+
+
+def _brand_category_hint(text: str) -> str:
+    """描述里没有任何品类关键词时，按命中的品牌别名所属分节推断品类
+
+    取命中别名最长的那个分节（`galaxy watch` 归手表、`thinkpad` 归笔记本），
+    短别名（pad / pro / xs / tab）不参与推断，避免把 GoPro、ThinkPad 这类
+    带通用片段的型号带偏；多分节等长命中视为歧义，保持「其他」不动。
+    品牌别名全部落空时再看型号词条：型号库只收手机型号，命中即判手机。
+    这里读的是品牌表（brands.txt / brands_models.txt），与品类关键词表无关。
+    """
+    rules = _brand_rules()
+    lower = str(text or '').lower()
+    compact = lower.replace(' ', '')
+    best_len, best_name, ambiguous = 0, '', False
+    for key, category in _BRAND_SECTION_TO_CATEGORY.items():
+        for alias, _brand, is_model in _brand_pairs_for(key, rules):
+            if is_model:
+                continue
+            alias_lower = alias.lower()
+            if not alias_lower or alias_lower not in lower:
+                continue
+            if len(alias_lower) < 4 and alias_lower.isascii():
+                continue
+            if len(alias_lower) > best_len:
+                best_len, best_name, ambiguous = len(alias_lower), category, False
+            elif len(alias_lower) == best_len and category != best_name:
+                ambiguous = True
+    if best_name and not ambiguous:
+        return best_name
+    if ambiguous:
+        return ''
+    for alias, _brand, is_model in _brand_pairs_for('phone', rules):
+        if not is_model:
+            continue
+        alias_lower = alias.lower()
+        if not alias_lower or not any(ch.isdigit() for ch in alias_lower):
+            continue
+        if _brand_token_hit(alias_lower, lower, compact):
+            return _PRODUCT_CATEGORY_PHONE
+    return ''
 
 
 _PRODUCT_META_CACHE = {'sig': None, 'items': {}}
@@ -3123,6 +3808,9 @@ def _product_meta(desc: str) -> dict:
     if hit is not None:
         return hit
     category = _product_category(text, rules, _pretty_model(_folder_model(text, rules)))
+    if category == _PRODUCT_CATEGORY_SMART \
+            and not _category_is_smart(text, text.lower(), rules):
+        category = _brand_category_hint(text) or category
     brand = _product_brand(text, category) or _PRODUCT_BRAND_UNKNOWN
     meta = {
         '_category': category,
@@ -5987,6 +6675,12 @@ async def lifespan(app):
     watchdog_task = asyncio.create_task(_tick_watchdog())
     logger.info("[crash_protection] 事件循环看门狗已启动（阈值 %ds）", _LOOP_WATCHDOG_THRESHOLD)
     log_print(f"[crash_protection] 事件循环看门狗已启动（阈值 {_LOOP_WATCHDOG_THRESHOLD}s）")
+
+    # 启动品牌型号词条后台更新（词条文件兜底，联网词条定时刷新）
+    brand_model_task = asyncio.create_task(_brand_model_update_loop())
+    brand_update_hours = _brand_update_params()['update_hours']
+    logger.info("[brands_models] 型号词条后台更新已启动（间隔 %dh）", brand_update_hours)
+    log_print(f"[brands_models] 型号词条后台更新已启动（间隔 {brand_update_hours}h）")
     
     # 启动资源监控线程（新增）
     if _CRASH_PREVENTION_ENABLED:
@@ -6008,6 +6702,7 @@ async def lifespan(app):
     auto_clean_temp_dir(force=True)
 
     watchdog_task.cancel()
+    brand_model_task.cancel()
     logger.info("[shutdown] 清理子进程资源...")
     try:
         with _cf_state_lock:

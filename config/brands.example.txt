@@ -1,4 +1,4 @@
-# 商品品牌表示例（复制为 brands.txt 后修改，热读取，改完即生效）
+# 商品品牌库出厂模板（brands.txt 缺失时作为兜底读取；也可复制为 brands.txt 后修改）
 #
 # 用途：目录分层 —— 保存目录/品类/品牌/商品文件夹名
 #   手机/华为/华为Nova 12活力版 电池97%
@@ -7,37 +7,98 @@
 #   手表/苹果/Apple Watch SE3 40mm
 #   其他/大疆/大疆Pocket3
 #
-# 格式：一行一个品牌，`规范品牌名|别名1,别名2`，别名不区分大小写
-#   只写品牌名时，品牌名本身即别名
+# 格式：一行一个品牌，`规范品牌名|别名1,别名2,…`，别名不区分大小写
+#   规范品牌名：写进目录名、前端展示的品牌中文名
+#   别名：识别与搜索用，中英文对照全部写进别名（如 华为|华为,huawei）
 #   别名按长度降序匹配，长别名优先，如 watch gt 先于 watch 命中
 # 匹配顺序：先按品类对应分节找，找不到再全表兜底，仍找不到归入「其他」
-# 默认已内置常见品牌，这里只写需要「追加」或「覆盖」的
 
 [手机]
-# 默认已内置 苹果/华为/荣耀/红米/小米/OPPO/vivo/iQOO/一加/三星/realme/魅族…
-# 示例：
-# 华为|huawei,mate,pura,nova
-# 苹果|iphone,apple
+苹果|iphone,apple,苹果
+华为|华为,huawei,mate,pura,nova,畅享,优畅享
+荣耀|荣耀,honor
+红米|红米,redmi
+小米|小米,xiaomi
+OPPO|oppo,欧珀,reno,find x,findx
+vivo|vivo,维沃
+iQOO|iqoo,爱酷
+一加|一加,oneplus
+三星|三星,samsung,galaxy
+realme|realme,真我
+魅族|魅族,meizu
+努比亚|努比亚,nubia,红魔,redmagic
+中兴|中兴,zte
+摩托罗拉|摩托罗拉,motorola,moto
+诺基亚|诺基亚,nokia
+索尼|索尼,sony,xperia
+谷歌|谷歌,google,pixel
+黑鲨|黑鲨,blackshark
+锤子|锤子,smartisan,坚果
+Nothing|nothing,cmf,无物
+乐视|乐视,letv
+酷派|酷派,coolpad
+阶跃|阶跃,阶跃终端,stepfun,stepx,steps
 
 [笔记本]
-# 默认已内置 苹果/联想/戴尔/惠普/华硕/宏碁/机械革命/雷神/神舟/微星/微软/华为/荣耀…
-# 示例：
-# 联想|lenovo,thinkpad,thinkbook,拯救者,小新,yoga
-# 机械革命|mechrevo
+苹果|macbook,imac,apple,苹果
+联想|联想,lenovo,thinkpad,thinkbook,拯救者,小新,yoga,legion
+戴尔|戴尔,dell,alienware,外星人
+惠普|惠普,hp,光影精灵,暗影精灵,envy
+华硕|华硕,asus,rog,天选,灵耀
+宏碁|宏碁,宏基,acer
+机械革命|机械革命,mechrevo
+雷神|雷神,thunderobot
+神舟|神舟,hasee
+微星|微星,msi
+微软|微软,microsoft,surface
+华为|华为,huawei,matebook
+荣耀|荣耀,honor,magicbook
+小米|小米,xiaomi,redmibook
+技嘉|技嘉,gigabyte
+七彩虹|七彩虹,colorful
+雷蛇|雷蛇,razer
+东芝|东芝,toshiba
 
 [平板]
-# 默认已内置 苹果/华为/荣耀/小米/联想/三星/OPPO/vivo/realme/红米
-# 示例：
-# 苹果|ipad,apple
+苹果|ipad,apple,苹果
+华为|华为,huawei,matepad
+荣耀|荣耀,honor
+小米|小米,xiaomi,小米平板
+联想|联想,lenovo,小新pad,拯救者,y700
+三星|三星,samsung,galaxy
+OPPO|oppo,欧珀
+vivo|vivo,维沃
+realme|realme,真我
+红米|红米,redmi
 
 [手表]
-# 默认已内置 苹果/华为/荣耀/小米/三星/佳明/OPPO/vivo/华米/颂拓/小天才
-# 示例：
-# 华为|huawei,watch gt,watch fit,gt2,gt3,gt4,gt5
+苹果|apple watch,iwatch,apple,苹果
+华为|华为,huawei,watch gt,watch fit,watch ultimate,gt2,gt3,gt4,gt5,fit2,fit3
+荣耀|荣耀,honor
+小米|小米,xiaomi,手环,band
+三星|三星,samsung,galaxy watch
+佳明|佳明,garmin
+OPPO|oppo,欧珀
+vivo|vivo,维沃
+华米|华米,amazfit
+颂拓|颂拓,suunto
+小天才|小天才,imoo,xtc
 
 [其他]
-# 其余智能设备品牌，不属于上面四类的品牌也会在这里兜底
-# 默认已内置 大疆/苹果/华为/小米/索尼/佳能/尼康/富士/任天堂/罗技/戴森/影石/JBL/Bose…
-# 示例：
-# 大疆|dji,pocket,mavic,osmo
-# 罗技|logitech
+大疆|大疆,dji,pocket,mavic,osmo
+苹果|airpods,homepod,mac mini,apple,苹果
+华为|华为,huawei,freebuds
+小米|小米,xiaomi
+索尼|索尼,sony,wh-1000,wf-1000
+佳能|佳能,canon
+尼康|尼康,nikon
+富士|富士,fujifilm
+任天堂|任天堂,nintendo,switch
+罗技|罗技,logitech
+戴森|戴森,dyson
+影石|影石,insta360
+森海塞尔|森海塞尔,sennheiser
+漫步者|漫步者,edifier
+JBL|jbl,杰宝
+Bose|bose,博士
+GoPro|gopro,hero,戈普罗

@@ -44,6 +44,7 @@
 | 🔴 零人工浏览器验证范式 (Zero-Manual Browser Verification) (PY-CORE-059) | 适配 / 布局类改动一律由 test/browser_adapt_test.py 用 Playwright 实测 273 档断言（28 类 171 款设备屏幕 → 156 档 + 看板 108 档 + 展开态 9 档），单次跑完必须 ≤ 10 秒，禁止 Selenium 与静态推演结论，离线可重复、退出码 0 才提交 |
 | 🔴 全设备零遗漏覆盖范式 (Zero-Skip Device Coverage) (PY-CORE-060) | 28 类 171 款已发布设备屏幕（手表 / 手环 / 小折叠内外屏 / 阔折叠 / 大折叠 / 三折叠 / 双屏手机 / 卷轴环绕屏 / 手机 / 平板 / 双屏折叠笔电 / 笔电 / 桌面 / 超宽 / 电视 / 投影 / LED 墙 / 条形屏 / 车机 / 车载副屏 / 标牌 / 智能家居 / 头显 / 电子纸）逐款进矩阵，缺一类即判失败 |
 | 🔴 零失效公式自愈范式 (Zero-Stale-Formula Self-Healing) (PY-CORE-061) | 写进表格的公式要么本身合法，要么被工具当场重写成合法公式；失效判定 / 模板过滤 / 表内体检 / 写后自证四道闸门 + 常驻兜底自愈（任意单元格三级降级重写、保存后多轮闭环）保证 `#REF!` 永不外泄 |
+| 🔴 零回退型号库双数据源范式 (Zero-Regression Dual-Source Model Library) (PY-CORE-062) | 联网公开型号库 + `file/` 商品 JSON 同轮合并落盘，别名二次剥离 + 配件/成色/颜色/年份四道过滤，联网全失败时本地词条照常落盘、识别能力不回退 |
 | 🔄 最新更新 | 当前版本变更详情 |
 | 🛡️ 企业级防御性编程规范与安全标准 (Enterprise Security Standards) | 防御性编程与安全基线 |
 | 🎯 核心原则 | 编码总纲与决策原则 |
@@ -2416,6 +2417,8 @@ def resolve_clean_directory(directory, default_dir=None, require_explicit=False)
 | `config/clean_allowed_roots.txt` | `_get_clean_allowed_roots()` | `(mtime_ns, size, 环境变量原文)` | ✅ 是 |
 | `config/folder_naming.txt` | `_folder_rules()`（品类/规格/关键词） | `(mtime_ns, size)` | ✅ 是 |
 | `config/brands.txt` | `_brand_rules()`（品牌别名，见 PY-CORE-017） | `(mtime_ns, size)` | ✅ 是 |
+| `config/brands_models.txt` | `_brand_model_rules()`（型号 → 品牌词条，联网自动生成） | `(mtime_ns, size)` | ✅ 是 |
+| `config/brand_rules.txt` | `_brand_rule_config()`（拼音覆盖 / 手机强标识 / 裸型号兜底 / 默认关键词） | `(mtime_ns, size)` | ✅ 是 |
 | `config/.encryption_key` | `SecureConfigManager._fernet`（property） | `(mtime_ns, size, CONFIG_ENCRYPTION_KEY)` | ✅ 是 |
 | `config/.salt` | `SecureConfigManager._fernet`（property） | `(mtime_ns, size, CONFIG_ENCRYPTION_KEY)` | ✅ 是 |
 | `config/*.example` / `.env.example` / `crypto_tool.py` | 无（模板与工具，非运行期配置） | — | — |
@@ -2595,10 +2598,13 @@ def _category_is_smart(source, lower, rules):
 ```
 ① 先查「当前品类」对应的品牌表（避免跨品类别名误伤，如手机表里的别名命中笔记本描述）
 ② 再按 phone → laptop → tablet → watch → other 全表兜底
-③ 别名按长度降序匹配（保证 watch gt 先于 watch 命中）
-④ 手机品类且型号命中裸苹果正则 → 补「苹果」
-⑤ 仍为空 → 落「其他」
+③ 品牌别名按长度降序匹配（保证 watch gt 先于 watch 命中）
+④ 品牌别名全都没命中，才轮到「型号 → 品牌」词条（`X30`→vivo、`S24`→三星、`P60Pro`→华为）
+⑤ 手机品类且型号命中裸苹果正则 → 补「苹果」
+⑥ 仍为空 → 落「其他」
 ```
+
+型号词条必须排在品牌别名之后，否则「荣耀X30」会被型号词条 `x30` 判成 vivo；带数字的型号词条还必须做数字边界校验，`x30` 命中 `x30pro` 但不命中 `x300`。
 
 ```python
 def _product_brand(text, category='', rules=None):
@@ -2609,8 +2615,9 @@ def _product_brand(text, category='', rules=None):
     keys = [category_key] + [k for k in ('phone', 'laptop', 'tablet', 'watch', 'other')
                              if k != category_key]
     for key in keys:
-        for alias, name in _brand_match_pairs(rules.get(key, ())):
-            if alias in lower:
+        for alias, name, is_model in _brand_match_pairs(rules.get(key, ())):
+            hit = _brand_token_hit(alias, lower) if is_model else alias in lower
+            if hit:
                 return name
     if category == _PRODUCT_CATEGORY_PHONE:
         model = _pretty_model(_folder_model(text, _folder_rules()))
@@ -2620,6 +2627,29 @@ def _product_brand(text, category='', rules=None):
 ```
 
 **裸苹果兜底是必需项**：仅此一条就把「手机/其他」从 33 条降到 1 条（剩余 `P90Pro Max` 确实无品牌可摘，属正确兜底）。
+
+### 🔴 型号 → 品牌词条（离线种子 + 联网更新 config/brands_models.txt）
+
+描述里根本没写品牌时（`X30 12+256G`、`S24 Ultra`、`P60Pro 12+512G`），靠型号词条兜底：
+
+| 层 | 来源 | 优先级 | 生效方式 |
+|---|---|---|---|
+| 离线种子 | `_BRAND_MODEL_SEED`（华为 P/Mate/nova、三星 S/Note、vivo X/Y/S、荣耀、OPPO Reno/Find、小米/红米、一加、realme、iQOO、苹果 5s~8Plus/SE 等） | 最高（先声明先得） | 内置，断网可用 |
+| 联网词条 | `config/brands_models.txt`（定时从公开型号库抓取后原子写入） | 种子未占用时才生效 | 文件签名变化即热生效，可手工编辑 |
+
+| 规则 | 说明 |
+|---|---|
+| 同词条多品牌 | 先到先得，种子表里的品牌顺序即优先级，避免 `x30` 在 vivo 与荣耀之间摇摆 |
+| 数字边界 | 词条含数字时必须整段匹配，`x30` 不命中 `x300`、`s24` 不命中 `s240` |
+| 只收带数字词 | 型号标题剥掉品牌前缀/代号/版本后缀后，必须以非数字开头且含数字才入库，避免「Pro」「Ultra」这类通用后缀误判 |
+| 一行多型号 | 标题里用 `/` 分隔多个型号（`Cool 9 / 酷派 Cool 9s`）时逐个拆开入库，避免整行被当成一个词条 |
+| 联网源 | 公开手机型号库 `KHwang9883/MobileModels` 的 `brands/*.md`，按「raw.githubusercontent → jsDelivr CDN → GitHub Contents API」三级入口依次尝试，任一可用即可；API 未认证时限流 60 次/小时，可用环境变量 `GITHUB_TOKEN` 提配额 |
+| 更新周期 | 启动后延迟 `BRAND_MODEL_UPDATE_INITIAL_DELAY`（默认 120s）跑一次，之后每 `BRAND_MODEL_UPDATE_HOURS`（默认 24h）刷新；失败（断网/限流）按 `BRAND_MODEL_RETRY_MINUTES`（默认 30min）重试，不会一次失败就等满一天 |
+| 复选框标记 | 型号库里的 `[ ]` / `[x]` 标记在解析与读取时先剥掉，再按型号规则过滤，避免整行词条带括号入表 |
+| 增量合并 | 每次抓取结果与现有文件做并集（原有顺序在前、只追加新词条），单个数据源失败也不会把已有品牌词条冲掉 |
+| 失败不动存量 | 全部数据源失败或解析为空时保留原文件，绝不写空表把识别能力打回原形 |
+| 匹配对缓存 | `_brand_pairs_for()` 按品牌表签名缓存展开后的匹配对，避免每条描述都重算 2000+ 词条（300 条描述识别从 25s 降到 0.08s） |
+| 缓存失效 | 写入成功后清空 `_BRAND_MODEL_CACHE` / `_BRAND_CACHE` / `_BRAND_PAIRS_CACHE` / `_PRODUCT_META_CACHE`，下一轮标注立即用新词条 |
 
 ### 🔴 目录路径生成与同名序号
 
@@ -2735,6 +2765,22 @@ P90Pro Max  16+512G   电池100%          → 手机/华为/P90Pro Max 电池100
 | 模板入库 | `config/brands.example.txt` 入库，真实 `config/brands.txt` 按需维护 |
 | 🔴 英文别名强制 | 每个品牌的别名里**必须**同时含中文名、英文名与常见系列词（`苹果\|iphone,apple,苹果`、`华为\|华为,huawei,mate,pura,nova`、`小米\|小米,xiaomi,mi`），保证纯英文输入即可命中 |
 
+型号词条走**另一个同构文件** `config/brands_models.txt`（格式 `品牌|型号1,型号2`），只承载「型号 → 品牌」兜底，不参与品牌别名匹配：
+
+```ini
+# 联网自动生成，也可手工补充；同一型号先声明先得
+[手机]
+华为|p60,p60 pro,mate 60,mate 60 pro,nova 12
+三星|s24,s24 ultra,note 20
+vivo|x30,x30 pro,x100,x200
+```
+
+| 规则 | 说明 |
+|---|---|
+| 读取方式 | 与 `brands.txt` 相同，`(mtime_ns, size)` 签名缓存，改完即生效 |
+| 与种子关系 | `_BRAND_MODEL_SEED` 在前、文件词条在后，同词条先到先得，种子品牌顺序即优先级 |
+| 联网更新 | 后台任务抓取公开型号库后原子替换该文件并清空三级缓存（见「型号 → 品牌词条」章节） |
+
 ### 🔴 品牌搜索必须拼入该品牌全部别名
 
 `search_type=brand` 分支不能只拿输入串去比品牌名，必须先用 `_brand_aliases_text()` 把命中品牌的**全部别名**拼成一条搜索串，再走拼音交叉匹配；这样 `apple` / `iphone` / `pingguo` / `pg` 四种输入都能命中「苹果」：
@@ -2746,9 +2792,12 @@ def _brand_aliases_text(brand, category=''):
     keys = [category] if category else []
     keys += [k for k in rules if k not in keys]
     for key in keys:
-        for name, aliases in rules.get(key, ()):
-            if name == brand or brand in aliases:
-                return ' '.join((name,) + tuple(aliases))
+        aliases = []
+        for entry in rules.get(key, ()):
+            if entry[0] == brand:
+                aliases.extend(entry[1])
+        if aliases:
+            return ' '.join((brand,) + tuple(aliases))
     return brand
 ```
 
@@ -2762,18 +2811,15 @@ def _brand_aliases_text(brand, category=''):
 
 ```python
 def _brand_rules():
-    path = _brand_config_file()
-    try:
-        st = os.stat(path)
-        stamp = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        stamp = None
+    stamp = (_config_stamp(_brand_config_file()), _config_stamp(_brand_models_config_file()))
     if _BRAND_CACHE['rules'] is not None and _BRAND_CACHE['stamp'] == stamp:
         return _BRAND_CACHE['rules']
     extra = _read_brand_config()
+    models = _brand_model_rules()
     merged = {}
     for key in ('phone', 'laptop', 'tablet', 'watch', 'other'):
-        merged[key] = tuple(extra.get(key, ())) + tuple(_BRAND_DEFAULT_TABLE.get(key, ()))
+        entries = tuple(extra.get(key, ())) + tuple(_BRAND_DEFAULT_TABLE.get(key, ()))
+        merged[key] = _attach_model_tokens(entries, models.get(key, {}))
     _BRAND_CACHE['stamp'] = stamp
     _BRAND_CACHE['rules'] = merged
     return merged
@@ -6168,6 +6214,41 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
+## 🔴 PY-CORE-062: 零回退型号库双数据源范式 (Zero-Regression Dual-Source Model Library)
+
+> **创建日期**: 2026-12-06 | **最后更新**: 2026-12-06 | **优先级**: 🔴 P0 强制规范 | **适用范围**: [main.py](main.py) 的 `_update_brand_models_once()` / `_brand_model_parse_local_json()` 链与 [config/brands_models.txt](config/brands_models.txt)
+
+### 核心原则：型号库必须同时吃「店里真实卖过的」和「网上最新的」两份数据，任何一份断供都不许让识别能力回退
+
+联网抓取公开型号库解决「最新型号覆盖」，`file/` 商品 JSON 解决「本地实卖型号覆盖」，两者缺一不可。只靠联网：断网 / 镜像限流时本轮零产出；只靠本地：新上市型号要等有人上架才认识。合并必须「原有顺序在前、新词条只追加」，并且「全部数据源都空」才允许判失败——绝不允许写空表。
+
+| 支柱 | 强制要求 | 违反后果 |
+|---|---|---|
+| **双源同轮** | 一轮更新内先抓联网型号库、再抽 `file/` 商品 JSON，两份结果依次并入现有词条后一次性原子落盘 | 只跑一份数据源，另一份永远不生效 |
+| **本地抽取** | `_brand_model_parse_local_json()` 遍历 `_iter_product_json_files()`（排除 `_cache` 快照），复用页面同款 `_product_meta()` 取品牌，再清洗型号 | 本地抽取另写一套品牌判定，与页面标注不一致 |
+| **别名二次剥离** | `_brand_alias_list()` 跨品类合并别名并按长度降序剥离，剥完只剩数字（`iPhone 7 Plus` → `7 plus`）的型号一律丢弃 | 纯数字型号入库，跨品牌互相抢占 |
+| **四道过滤** | 规格词（容量/成色/外观）、配件词（耳机/充电/套餐/单反/颜色/年份/第N代/usb）、长度 3~24、必须含 ASCII 字母；型号里再夹品牌词（`决色 vivo x200`）判配件丢弃 | 配件、套装、颜色描述被当成型号，识别面被污染 |
+| **失败不回退** | `ok_sources == 0 且本地为空` 才判 failed；联网全失败时本地词条照常落盘 | 断网一轮就把已有词条判失败，下一轮迟迟不更新 |
+| **增量合并** | 原有品牌顺序与词条在前、新词条只追加、同名型号按 `[优先级]` 归属，`[优先级]` 一节读回原样保留 | 联网更新冲掉手工调整的词条归属 |
+| **热读取** | 落盘后调用 `_invalidate_brand_caches()`，品牌 / 规则 / 型号三层缓存一并失效 | 改完型号库要重启服务才生效 |
+
+### 必须避开的坑
+
+| 坑 | 后果 | 正确做法 |
+|---|---|---|
+| 只抓联网型号库 | 断网 / 镜像 403 时本轮零产出，识别能力原地踏步 | 本地 JSON 同轮兜底，任一源可用即落盘 |
+| 本地抽取另写品牌判定 | 页面标注与型号库归属两套口径，同款商品两处不一致 | 直接复用 `_product_meta()`，单一判定入口 |
+| 只剥一次品牌词 | `iPhone 7 Plus` 剥完仍是数字串，入库后苹果与其它品牌互抢 | `_brand_alias_list()` 二次剥离，剥完只剩数字即丢弃 |
+| 型号里夹品牌词照收 | `决色 vivo x200`、`vivo 120瓦` 被当整机型号 | 型号内再出现任一品牌别名即判配件/套装丢弃 |
+| 把颜色 / 年份 / 第N代当型号 | `深空黑`、`2021`、`第4代` 命中面过大 | `_LOCAL_MODEL_JUNK_WORD_RE` 统一拦截 |
+| 联网失败直接判 failed | 本地已抽到的词条全部丢弃，白跑一轮 | 本地非空即落盘，failed 仅在两源全空时判定 |
+| 合并时把新词条插到前面 | 原有顺序被打乱，`[优先级]` 归属漂移 | `_merge_brand_models()` 原有在前、只追加 |
+| 落盘不刷缓存 | 型号库改了但识别结果还是旧的 | 落盘后 `_invalidate_brand_caches()` |
+
+> **判定标准**: 出现「型号库只吃联网单一数据源 / 本地抽取另写品牌判定 / 品牌别名未做二次剥离 / 型号内夹品牌词仍入库 / 颜色年份类泛化词入库 / 联网失败即判 failed 且本地词条未落盘 / 合并时新词条插到原有词条之前 / 落盘后未刷新品牌缓存」中任意一条，即视为「未符合本范式」。
+
+---
+
 ## 📊 完整代码范式汇总表
 
 | 范式编号 | 首字母 | 名称 | 覆盖文件 | 优先级 |
@@ -6233,19 +6314,144 @@ def _check_layout(metrics, scope, failures):
 | PY-CORE-059 | Z | 零人工浏览器验证 (Zero-Manual Browser Verification) | test/browser_adapt_test.py / test/fixtures | 🔴 核心 |
 | PY-CORE-060 | Z | 全设备零遗漏覆盖 (Zero-Skip Device Coverage) | test/browser_adapt_test.py / index.html | 🔴 核心 |
 | PY-CORE-061 | Z | 零失效公式自愈 (Zero-Stale-Formula Self-Healing) | main.py | 🔴 核心 |
+| PY-CORE-062 | Z | 零回退型号库双数据源 (Zero-Regression Dual-Source Model Library) | main.py / config/brands_models.txt | 🔴 核心 |
 
-**总计: 61个核心范式（PY-CORE-001 ~ PY-CORE-061，零跳号 / 零重号 / 零遗漏），按英文标题首字母 A-Z 顺序排列且编号严格升序！**
+**总计: 62个核心范式（PY-CORE-001 ~ PY-CORE-062，零跳号 / 零重号 / 零遗漏），按英文标题首字母 A-Z 顺序排列且编号严格升序！**
 
 ---
 
-**文档版本**: v5.0.9.148  
-**最后更新**: 2026-12-03  
-**下次审查**: 2027-01-03  
+**文档版本**: v5.0.9.154  
+**最后更新**: 2026-12-06  
+**下次审查**: 2027-01-06  
 **维护者**: 小旭数码开发团队
 
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.154 (2026-12-06) - 🔴 **型号库双数据源落地：`file/` 目录商品 JSON 与联网公开型号库同为数据源，新增本地型号抽取链（别名二次剥离 + 配件/成色/颜色/年份四道过滤），联网全失败时本地词条照常落盘；型号库由 24 品牌 2071 条扩到 26 品牌 2116 条，新增「联想」「机械革命」分节，最新 126 条商品品牌 0 未识别、品类 0 不符；`/api/changelog` 全量复核 496 个版本 changes 零空、`commit` 零占位零非哈希** - ① [main.py](main.py) 新增 `_brand_model_parse_local_json()`：遍历 `_iter_product_json_files()` 拿到的全部 `*微购相册*.json`（自动排除 `_cache` 快照），对每条商品描述首行复用页面同款 `_product_meta()` 取品牌，再用 `_brand_model_tokens()` 清洗型号，让「店里真实卖过的型号」自动沉淀进型号库；② 新增 `_brand_alias_list()` 跨品类合并品牌别名并按长度降序剥离，`iPhone 7 Plus` 这类剥完只剩数字的型号直接丢弃，避免跨品牌歧义；③ 新增四道过滤：`_LOCAL_MODEL_REJECT_RE`（容量/成色/外观描述）、`_LOCAL_MODEL_JUNK_WORD_RE`（耳机/充电/套餐/单反/颜色/年份/第N代/usb）、长度区间 3~24、必须含 ASCII 字母，型号里再夹品牌词（`决色 vivo x200`、`vivo 120瓦`）一律判为配件或套装丢弃；④ `_update_brand_models_once()` 改为「联网抓取 → 合并现有 → 合并本地 JSON → 原子落盘」四段式，`ok_sources == 0 且本地为空` 才判 failed，联网全失败时本地词条照常落盘、识别能力不回退；⑤ 实测：`file/` 71 个 JSON 6448 条商品，本地贡献 13 品牌 100 条词条（苹果 iPad/Mac、红米 k90/k70 pro、华为 p80/p80ultra、vivo x300e/xfold6 等），合并净增 45 条，落盘后 26 品牌 2116 条，最新 126 条商品品牌 0 未识别、品类分布 手机113/平板5/手表4/笔记本3/其他1 不变；⑥ `/api/changelog` 全量复核 496 个版本 1241 个变更项：空 `changes` 0、`commit` 非哈希 0、`meta` 空或占位 0、变更项缺字段 0；⑦ `test/code_style_check.py` 16 项 0 违规，`README.md` 与 `skill.md` 逐字节一致，`skill.docx` 由 `skill.md` 重新生成，`run.sh` / `run.bat` 未改动、版本仍统一从 README 首条 `### vX.X.X` 读取
+
+#### 更新内容: 型号库接上 file/ 商品 JSON，联网失败也不回退
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 数据源 | 只抓联网公开型号库 | 联网型号库 + `file/` 商品 JSON 双数据源，同一轮合并落盘 |
+| 本地型号抽取 | 无此机制 | `_brand_model_parse_local_json()` 复用 `_product_meta()` 取品牌后清洗型号 |
+| 品牌词剥离 | 只靠 `_brand_model_tokens()` 一次剥离 | 再加 `_brand_alias_list()` 跨品类别名二次剥离，剥完只剩数字即丢弃 |
+| 配件/套装误入 | 型号里夹耳机/套餐/颜色也会入库 | 四道过滤（规格 / 配件词 / 长度 / 必含字母），夹品牌词一律判配件 |
+| 联网全失败 | 直接判 failed，本轮无任何产出 | 本地词条照常落盘，识别能力不回退 |
+| 型号库规模 | 24 品牌 2071 条 | 26 品牌 2116 条，新增「联想」「机械革命」分节 |
+
+**修复日期**: 2026-12-06  
+**修复类型**: ✨ 能力增强 + 🏗️ 架构优化  
+**影响文件**: [main.py](main.py), [config/brands_models.txt](config/brands_models.txt), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**变更统计**: +141行 -12行  
+**作者**: 小旭二手机（西园路）
+
+---
+
+### v5.0.9.153 (2026-12-06) - 🔴 **品类兜底与品牌分节联动：新增品牌分节推断，型号/别名命中即回填品类；品类关键词加 ASCII 左边界校验，`pad` 不再命中 `thinkpad`、`pro` 不再命中 `gopro`；品牌中英对照补到 80 品牌 314 别名全双语，实测 64 条主流机型样本品牌 0 未识别、品类 0 不符** - ① main.py 新增 `_category_keyword_pos()`，纯 ASCII 品类关键词必须左边界干净，修掉「ThinkPad X1」被判平板（`pad` 命中 `thinkpad`）、「GoPro HERO 13」被判手机（`pro` 命中 `gopro`）两类历史误判，`fold` 仍可命中 `fold7` 不受影响；② 新增 `_brand_category_hint()`：描述里没有任何品类关键词时，按命中品牌别名所属分节推断品类，取最长别名所在分节（`galaxy watch`→手表、`thinkpad`→笔记本），短别名（pad/pro/xs/tab）不参与推断、多分节等长命中视为歧义不动，别名全落空再看手机型号库（型号库只收手机型号，命中即判手机）；③ 该兜底只在「品类判成其他且未命中配件关键词」时生效，`iPhone 原装手机壳`、`换过第三方镜头`、`附赠蓝牙耳机` 这类配件/成色备注仍稳定留在「其他」；④ 品牌中英对照补全：[config/brands.txt](config/brands.txt) 补 `JBL→杰宝`、`Bose→博士`、`GoPro→戈普罗`、`Nothing→无物`（OPPO 欧珀 / vivo 维沃 / iQOO 爱酷 上版已补），[config/brand_rules.txt](config/brand_rules.txt) 同步补 `无物/杰宝/戈普罗` 拼音；⑤ 实测：80 个品牌 314 个别名逐一反查全部命中自身、64 条主流机型样本（含 S24 Ultra / X300 / Y57 / A5 / A13 / K80 裸型号、小天才 Z10、佳明 Fenix、戴尔 XPS、雷蛇灵刃、微星泰坦、七彩虹将星）品牌 0 未识别、品类 0 不符，配件备注 5 例全部留在「其他」；代码规范 16 项 0 违规、安全审计 0 问题
+
+#### 更新内容: 品类与品牌联动，裸型号不再落「其他」
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 品类关键词匹配 | `kw in lower` 纯子串，`pad` 命中 `thinkpad`、`pro` 命中 `gopro` | `_category_keyword_pos()` ASCII 左边界校验，中文词条不受影响 |
+| 无关键词的裸型号 | `S24 Ultra`、`X300`、`K80` 全落「其他」 | 品牌分节推断 + 型号库兜底，回填到手机 / 笔记本 / 手表 |
+| 品牌分节推断 | 无此机制 | `_brand_category_hint()` 取最长别名所在分节，歧义即放弃 |
+| 配件/成色备注 | 可能被品牌兜底带偏 | 命中配件关键词即不兜底，`手机壳` / `镜头` / `耳机` 仍归「其他」 |
+| 中英对照 | JBL/Bose/GoPro/Nothing 只有英文别名 | 补 `杰宝/博士/戈普罗/无物`，80 品牌 314 别名全双语 |
+
+**修复日期**: 2026-12-06  
+**修复类型**: 🐛 缺陷修复 + ✨ 能力增强  
+**影响文件**: [main.py](main.py), [config/brands.txt](config/brands.txt), [config/brands.example.txt](config/brands.example.txt), [config/brand_rules.txt](config/brand_rules.txt), [config/brand_rules.example.txt](config/brand_rules.example.txt), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**变更统计**: +96行 -24行  
+**作者**: 小旭二手机（西园路）
+
+---
+
+### v5.0.9.152 (2026-12-06) - 🔴 **品牌相关硬编码彻底清零：新增 `config/brand_rules.txt` 承载拼音覆盖 / 手机强标识 / 裸型号兜底 / 四类默认关键词，main.py 内 58 条拼音表、5 组品类关键词、裸苹果型号正则全部移出，实测 126 条真实商品品牌识别 0 条落「其他」，78 个品牌 216 个别名全部命中自身** - ① 新增 [config/brand_rules.txt](config/brand_rules.txt)（同目录 `.example.txt` 作兜底模板），分 `[拼音覆盖]` / `[手机强标识]` / `[裸型号兜底]` / `[默认关键词]` 四节，把原先写死在 main.py 里的 `_PINYIN_WORD_OVERRIDES` 58 条、`_CATEGORY_STRONG_PHONE_KEYWORDS`、`_FOLDER_BARE_APPLE_RE`、`_FOLDER_DEFAULT_SPEC/COLOR/PHONE/NON_PHONE_KEYWORDS` 与 `_CATEGORY_DEFAULT_KEYWORDS` 全部移入配置；② main.py 新增 `_brand_rules_config_file()` / `_read_brand_rules_config()` / `_brand_rule_config()`，按 `(mtime_ns, size)` 签名缓存热读取，`_apply_word_overrides()`、`_bare_model_brand()`、`_product_category()`、`_folder_rules()` 全部改为读配置，改完保存立即生效无需重启；③ `_folder_rules()` 的缓存签名升级为「folder_naming.txt + brand_rules.txt」双签名元组，任一份改动即级联失效；④ `_invalidate_brand_caches()` 同步清空 `_BRAND_RULES_CACHE`，联网更新型号库后规则缓存一并刷新；⑤ 品牌中英文对照补全：[config/brands.txt](config/brands.txt) 唯一缺英文的「小天才」补 `imoo` / `xtc`，并新增「阶跃」品牌（`阶跃,阶跃终端,stepfun,stepx,steps`），[config/brands_models.txt](config/brands_models.txt) 追加 `阶跃|stepx neo,steps neo,stepx`，[config/brand_rules.txt](config/brand_rules.txt) 补 `华米/颂拓/小天才/雷蛇/技嘉/七彩虹/东芝/微软/锤子/乐视/酷派/阶跃` 拼音；⑥ 实测：78 个品牌 216 个别名逐一反查全部命中自身、`小天才Z9`→小天才、`imoo Z9`→小天才、`STEPS Neo 16+256G`→阶跃、126 条真实商品品牌分布 `苹果92/华为10/荣耀10/红米2/realme2/iQOO2/小米2/vivo1/三星1/一加1/联想1/机械革命1/阶跃1`，落「其他」0 条；代码规范 16 项 0 违规、安全审计 0 问题
+
+#### 更新内容: 品牌规则全部搬进 config，识别覆盖补到 0 遗漏
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 拼音覆盖表 | 58 条写死在 main.py 的 `_PINYIN_WORD_OVERRIDES` | 移到 `config/brand_rules.txt` 的 `[拼音覆盖]`，热读取 |
+| 品类默认关键词 | 5 组元组常量写死在 main.py | 移到 `[默认关键词]` 一节，`folder_naming.txt` 仍可追加 |
+| 裸型号兜底 | 正则 `_FOLDER_BARE_APPLE_RE` 硬编码只认苹果 | 移到 `[裸型号兜底]`（`正则|品牌`），可随时加新规则 |
+| 手机强标识 | `_CATEGORY_STRONG_PHONE_KEYWORDS` 写死 | 移到 `[手机强标识]`，一行一个关键词 |
+| 品牌英文对照 | 「小天才」只有中文别名 | 补 `imoo` / `xtc`，78 品牌 0 缺英文 |
+| 新品牌 | 阶跃终端 STEPX Neo 落「其他」 | 新增「阶跃」品牌 + 型号词条，实测识别正确 |
+
+**修复日期**: 2026-12-06  
+**修复类型**: 🔧 重构 + 🐛 缺陷修复  
+**影响文件**: [main.py](main.py), [config/brand_rules.txt](config/brand_rules.txt), [config/brand_rules.example.txt](config/brand_rules.example.txt), [config/brands.txt](config/brands.txt), [config/brands.example.txt](config/brands.example.txt), [config/brands_models.txt](config/brands_models.txt), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**变更统计**: +115行 -78行  
+**作者**: 小旭二手机（西园路）
+
+---
+
+### v5.0.9.151 (2026-12-06) - 🔴 **skill.docx 正文链接全部变成真超链接：原先生成的 3602 个 Markdown 链接里只有导航表 38 行可点，正文 `[main.py](main.py)` 这类全部是「蓝色下划线纯文本」，点了没反应；现在文档内 3576 个链接全部落成 `w:hyperlink`（外部 3532 走关系、内部 44 走书签），实测悬空锚点 0、导航 38 行 100% 命中 H2、代码规范 0 违规** - ① [test/generate_docx.py](test/generate_docx.py) 的 `_add_formatted_text()` 不再给链接文字涂蓝加下划线了事，改为调用新增的 `_add_hyperlink()` 真正写入 `w:hyperlink` 元素；② `_add_hyperlink()` 区分两类目标：`#xxx` / `skill.md#xxx` 走 `w:anchor` 文档内跳转，其余（`main.py`、`config/brands.txt`、`README.md#L123` 等）通过 `doc.part.relate_to(url, RT.HYPERLINK, is_external=True)` 建外部关系走 `r:id`，Word 里点击即打开对应文件；③ 新增 `_rel_cache` 按目标地址缓存 rId，3600+ 链接只产生 151 条关系，避免同一文件被重复登记导致 rels 膨胀；④ `skill.md#L480` 这类「同一文档行号锚点」在 Word 内无法定位，自动剥离 `#L...` 后指向 `skill.md` 源文件，不留下点不动的假锚点；⑤ `_handle_table()` 的单元格内容由 `cell.text = ...` 改为 `_add_formatted_text()` 渲染，表格里的 `[sanitize_log_input()](main.py#L597-L622)` 等链接同样可点；⑥ `_fix_hyperlink_anchors()` 对解析不到任何真实章节的示意性锚点（如正文演示语法用的 `#锚点`）调用 `_degrade_hyperlink()` 降级为普通文本，保证「文档里不存在一个点了没反应的链接」；⑦ 重新生成的 [skill.docx](skill.docx) 实测：超链接 3576 个（外部 3532 + 内部锚点 44）、书签 927 个且全部唯一、导航表 38 行锚点 100% 命中 Heading 2、悬空锚点 0、残留 Markdown 链接文本 0
+
+#### 更新内容: 让「文档里每一个链接都能点」
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 正文链接 | 只把文字涂成蓝色加下划线，`w:hyperlink` 根本没生成 | 真正写入 `w:hyperlink`，Word 内可点击 |
+| 外部文件链接 | 与普通文本无异，点 `main.py` 毫无反应 | 建外部关系走 `r:id`，点击直接打开对应文件 |
+| 关系数量 | 无（一个关系都不建） | `_rel_cache` 复用同一目标 rId，3576 链接只产生 151 条关系 |
+| 行号锚点 | `skill.md#L480` 在 Word 内无处可跳 | 剥离 `#L...` 后指向 `skill.md` 源文件 |
+| 表格内链接 | `cell.text = ...` 直接写死文本，表格里的链接全不可点 | 改走 `_add_formatted_text()`，表格链接同样可点 |
+| 示意性锚点 | 生成一个指向不存在书签的假超链接，点了没反应 | `_degrade_hyperlink()` 降级为普通文本，文档内零失效链接 |
+
+**修复日期**: 2026-12-06  
+**修复类型**: 🐛 缺陷修复 + 📝 文档更新  
+**影响文件**: [test/generate_docx.py](test/generate_docx.py), [skill.docx](skill.docx), [README.md](README.md), [skill.md](skill.md)  
+**变更统计**: +95行 -10行  
+**作者**: 小旭二手机（西园路）
+
+---
+
+### v5.0.9.150 (2026-12-06) - 🔴 **型号词条联网更新的两处实战打磨：断网时不再 20 个文件 × 3 个入口反复等超时（6 个文件从 31.9s 降到 7.1s），型号词条改空格不敏感比对（`watch gt 5` / `watch GT5` / `watchgt5` 三种写法互相命中），实测 19 组描述全部识别正确、126 条真实商品品牌分布不变、代码规范 0 违规** - ① [main.py](main.py) 新增 `_BRAND_MODEL_ENDPOINT_STATE`：每轮更新开始时清空，`_brand_model_fetch_text()` 对「连不通」（DNS 失败 / 连接重置 / 超时）的入口标记 `dead`，本轮剩余文件直接跳过该入口；`HTTPError`（403 限流）属可达入口，不标记 `dead`，保留到下一轮重试；② `_brand_token_hit()` 增加 `compact` 参数做空格不敏感比对，商品描述去空格后再与型号词条去空格比对，于是型号库写 `watch gt 5`、商品描述写 `watch GT5` 或 `watchgt5` 都能互相命中；③ 含空格的词组词条在紧凑文本里只校验前边界，不再强加 `(?!\d)`，避免 `watchgt5 46mm`、`mate70pro 512g` 这类「型号后紧跟容量」的写法被挡掉；④ `_brand_match_pairs()` 去掉为带空格词条额外生成的去空格副本（改由 `_brand_token_hit()` 内部处理），匹配对数量回落，同一词条不再以两种写法重复参与排序；⑤ [README.md](README.md) / [skill.md](skill.md) 同步补「入口可用性标记」与「空格不敏感型号比对」两条规则
+
+#### 更新内容: 联网更新不再被超时拖死，型号比对不再被空格卡死
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 数据源入口 | 每个文件都按三级入口依次试，断网时 20 个文件 × 3 个入口反复等超时 | 连不通的入口本轮标记 `dead`，剩余文件直接跳过，只保留可达入口（6 文件 31.9s → 7.1s） |
+| 403 限流 | 与「连不通」同等对待 | 属可达入口，不标记 `dead`，下一轮（30min 后）继续重试 |
+| 型号空格 | `watch gt 5` 只能命中写法完全一致的描述 | 去空格后比对，`watch GT5` / `watchgt5` / `watch gt 5` 三种写法互相命中 |
+| 词组词条尾部 | 紧凑比对也强制 `(?!\d)`，`watchgt5 46mm` 被判不命中 | 词组词条只校验前边界，容量后缀（46mm / 128g）不再挡命中 |
+| 匹配对数量 | 每个带空格词条额外塞一份去空格副本，重复参与排序 | 副本由比对函数内部处理，匹配对数量回落 |
+
+**修复日期**: 2026-12-06  
+**修复类型**: 🛡️ 稳定性加固 + 🐛 缺陷修复 + 📝 文档更新  
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**变更统计**: +46行 -12行  
+**作者**: 小旭二手机（西园路）
+
+---
+
+### v5.0.9.149 (2026-12-06) - 🔴 **品牌识别从「只能认品牌词」升级为「品牌词 + 型号词条双层识别」：描述里没写品牌时按型号兜底（`X30`→vivo、`S24 Ultra`→三星、`P60Pro`→华为），并新增型号词条定时联网更新，实测 12 组典型描述全部识别正确、联网首轮写入 2099 条型号词条、代码规范 0 违规** - ① [main.py](main.py) 新增 `_BRAND_MODEL_SEED`（手机离线型号种子：华为 P/Mate/nova/畅享、三星 S/Note/A 系列、vivo X/Y/S、荣耀 X/Magic、OPPO Reno/Find、小米/红米 K/Note、一加 Ace、realme GT、iQOO Neo、魅族/努比亚/中兴/摩托罗拉/谷歌/索尼/黑鲨）与 `_BRAND_MODEL_SOURCES`（20 个公开型号库数据源映射）；② 新增 `_brand_model_rules()` / `_read_brand_models_config()` / `_merge_model_index()` / `_attach_model_tokens()`，型号词条走独立文件 `config/brands_models.txt`（与 `brands.txt` 同构、同签名热读取），种子在前、文件在后、同词条先到先得；③ `_brand_match_pairs()` 返回值扩展为 `(别名, 品牌, 是否型号词条)` 并按「品牌别名在前、型号词条在后」两段排序，`_product_brand()` 对型号词条改用 `_brand_token_hit()` 做数字边界校验（`x30` 命中 `x30pro` 但不命中 `x300`），确保「荣耀X30」仍按品牌别名命中「荣耀」而不会被 `x30` 抢成 vivo；④ 新增 `_brand_model_tokens()` / `_brand_model_parse_markdown()` 解析型号库 Markdown 标题（剥代号括号、品牌前缀、版本后缀，只收非数字开头且含数字的型号词）；⑤ 新增 `_brand_model_fetch_text()`（复用 `safe_urlopen` 的 SSRF 防护与 `TIMEOUT_CONFIG['http_request']`）、`_write_brand_models_file()`（临时文件 + `os.replace` 原子落盘）、`_update_brand_models_once()`（互斥锁防重入、全部源失败或解析为空时保留存量）、`_brand_model_update_loop()` 与 `_invalidate_brand_caches()`（写成功后清空型号/品牌/商品元数据三级缓存）；⑥ `lifespan` 新增后台任务 `brand_model_task`（启动延迟 `BRAND_MODEL_UPDATE_INITIAL_DELAY` 默认 120s 跑首轮，之后每 `BRAND_MODEL_UPDATE_HOURS` 默认 24h 刷新），退出时一并 `cancel()`；⑦ 解析器补「一行多型号」按 `/` 拆分与不可见字符清理，联网词条由 2099 条增至 2205 条；种子表补苹果 5s~8Plus/SE 老款型号，`7Plus 128G玫瑰金` 不再落「其他」；新增 `_brand_pairs_for()` 按品牌表签名缓存展开后的匹配对，300 条描述识别耗时从 25.4s 降到 0.08s；`_merge_brand_models()` / `_merge_token_lists()` 让每次抓取结果与现有文件做并集（单源失败不再冲掉已有品牌词条），`_BRAND_MODEL_CHECKBOX_RE` 剥掉型号库的 `[ ]` 复选框标记后再按型号规则过滤；`_BRAND_MODEL_URL_TEMPLATES` 三级入口（raw.githubusercontent → jsDelivr → GitHub API）依次兜底、支持 `GITHUB_TOKEN` 提配额，抓取失败按 `BRAND_MODEL_RETRY_MINUTES` 30min 重试而不是等满 24h；⑧ [README.md](README.md) / [skill.md](skill.md) 的品牌识别链路补「型号词条」第④步、新增「型号 → 品牌词条」章节与 `config/brands_models.txt` 热读取覆盖表登记
+
+#### 更新内容: 让「没写品牌的描述」也能落到正确品牌
+
+| 场景 | 旧结果 | 新结果 |
+|---|---|---|
+| `X30 8+256G 5G`（无品牌词） | 其他 | vivo（种子/联网词条 `x30`） |
+| `S24 Ultra 12+512G` | 其他 | 三星（`s24 ultra`） |
+| `P60Pro 12+512G` | 其他 | 华为（`p60` 数字边界命中 `p60pro`） |
+| `荣耀X30 8+128G` | 荣耀 | 荣耀（品牌别名优先于型号词条） |
+| `7Plus 128G玫瑰金` | 其他 | 苹果（老款 iPhone 型号种子） |
+| `X300 12+256G` | 其他 | vivo（联网词条收录 X300，与 X30 靠数字边界区分） |
+
+**修复日期**: 2026-12-06  
+**修复类型**: ✨ 功能增强 + 📝 文档更新  
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**变更统计**: +300行 -40行  
+**作者**: 小旭二手机（西园路）
+
+---
 
 ### v5.0.9.148 (2026-12-03) - 🔴 **每日利润「纯利全是 0」根因修复 + ECharts 图表与双向联动原样还原：纯利为 0 是因为 Excel 文件没在本地打开重算、`data_only=True` 读回的缓存值全为 `None`，改为双工作簿加载 + AST 白名单安全求值直接算结构化引用公式；图表消失是因为容器被嵌在空的报表文本分支里、CDN 又被墙，改为容器与报表解耦 + 本地内置 echarts；点图表定位汇总行、点汇总行高亮图表点的双向联动全部恢复，实测 496 条记录纯利 100% 有值、图表 100% 渲染、`/api/changelog` 490 个版本零空零占位** - ① [main.py](main.py) 新增 `_DP_STRUCT_REF_RE`（匹配 Excel 结构化引用 `[[#This Row],[列名]]`）、`_dp_eval_arithmetic()`（AST 白名单，只放行数字与 `+ - * / ( )`，禁止任何函数调用与属性访问）、`_dp_cell_number()`（优先取缓存值，其次解析同行简单公式）、`_dp_eval_formula()`（把结构化引用替换成同列数值后再安全求值），`/api/daily-profit` 改为同时加载 `data_only=True` 与 `data_only=False` 两个工作簿，纯利解析失败时回退 `金额 - 成本`，并补工作簿 `close()` 避免句柄泄漏；② [dist/app.js](dist/app.js) 把 `#profit-chart-container` 从 `if (data.daily_profit_report)` 分支里移出，改为独立判断 `hasChartData`（`all_records` 或 `summary` 有数据即渲染），修复「报表文本为空 → 图表 DOM 根本不生成 → `getElementById('profit-chart')` 拿到 `null` → 直接 return」这条断链；③ 恢复图表头部「按天 / 按月 / 按年」三按钮原样布局，并用 `data-chart-group` 修正原版写坏的按钮高亮选择器（原代码 `button[onclick*="'\'"]` 永远选不中），切换分组时按钮激活态与实际 `groupBy` 严格一致；④ 恢复「汇总统计」浮动面板：`#profit-fab-btn` 与 `#profit-floating-panel` 原来同被嵌在空报表分支里，导致按钮连 DOM 都不生成、`_cachedProfitSummary` 从未赋值，现改为汇总数据无条件缓存、有数据即生成按钮与面板，面板内「合计 金额/成本/纯利/笔数」即当前视图总计；⑤ 新增 `window.focusChartPoint()`：点汇总行时按 `dataZoom` 当前窗口算点位百分比，视窗外先 `dispatchAction({type:'dataZoom'})` 把缩放窗口移到该日期，再对三条系列统一 `highlight` 并 `showTip`，解决「图被缩放过、高亮的点在窗外、看起来像没反应」；⑥ 图表点击事件改为按 `data-date` 精确匹配（匹配不到再前缀匹配，兼容按月/按年分组），同日期全部行一起高亮、滚动到该行、该日累计详情未展开则自动调用 `toggleProfitDetail` 展开；⑦ [index.html](index.html) 把 jsdelivr 的 echarts CDN 换成 `/dist/echarts.min.js` 本地优先 + `cdn.npmmirror.com` 兜底，新增 echarts 加载重试（30 次 × 200ms）避免脚本时序导致图表空窗，`dist/app.js` 缓存版本号同步更新；⑧ [test/security_audit.py](test/security_audit.py) 把第三方压缩产物（`dist/echarts.min.js` / `test/fixtures/jquery-`）纳入排除清单，`compile()` 规则改为 `(?<!re\.)compile\s*\(` 排除 `re.compile` 正则编译误报，安全审计总计问题由 15 降到 0（严重 13→0、高危 1→0、中危 1→0），攻防验证 13/13 全通过
 
