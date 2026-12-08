@@ -15,43 +15,84 @@
 |------|------|
 | 📋 项目概述 | 系统定位、核心能力与运行环境概览 |
 | 💻 环境要求 | Python / pip 版本与依赖清单 |
+| 🛡️ 跨平台防崩溃系统 (v2.0) | 崩溃防护、内存看门狗与自动重启 |
 | 📂 项目结构 | 目录树与关键文件职责 |
 | ⚙️ 配置说明 | config.json 字段、加密与端口配置 |
 | 🔐 安全合规状态 | 加密存储与安全检查项 |
-| 🔴 阿里巴巴代码规范范式 (Alibaba Code Standard) (PY-CORE-003) | ALI-001~016 十六条款 + test/code_style_check.py 常驻闸门，全部 .py 自动纳入、每次改动必跑、`--selftest` 自检规则有效性 |
+| ⚙️ 动态编码规范 (Dynamic Coding Standard) - 强制遵守 | UTF-8 强制编码与文件级规范 |
+| 🟡 PY-CORE-002: API压力测试范式 (API Stress Testing) | 并发压测脚本与指标判定 |
+| 🔴 PY-CORE-003: 阿里巴巴代码规范范式 (Alibaba Code Standard) | ALI-001~016 十六条款 + test/code_style_check.py 常驻闸门，全部 .py 自动纳入、每次改动必跑、--selftest 自检规则有效性 |
+| 🔴 PY-CORE-009: 跨平台启动脚本范式 (Cross-Platform Startup Script) | run.sh / run.bat 双脚本 1:1 同步 |
+| 🔴 PY-CORE-010: CI/CD自动化部署范式 (CI/CD Automation) | 流水线构建、校验与发布 |
+| 🔴 PY-CORE-011: Changelog API数据结构与Git历史集成范式 (Changelog API & Git History Integration) | 变更数据与 Git 历史集成 |
 | 📐 版本更新记录范式规范 (PY-CORE-012) | changelog 结构强制规范 |
-| 🔴 清理目录白名单保护范式 (PY-CORE-015) | 项目根/祖先目录硬拦截先于白名单授权 |
-| 🔴 配置热读取范式 (Configuration Hot Reload) (PY-CORE-016) | config/ 全部配置签名缓存、改完即生效无需重启 |
-| 🔴 品类 + 品牌分层目录范式 (Category & Brand Layered Directory) (PY-CORE-017) | 保存目录/品类/品牌/商品文件夹名，品牌自动摘出与热读取 |
-| 🔴 缓存优先 + 变更增量刷新范式 (Cache-First Incremental Refresh) (PY-CORE-018) | 先读缓存 → 签名比对 → 只算变化 → 立刻写回，级联签名失效与单点标注入口 |
+| 🖥️ PY-CORE-013: CMD窗口输出与web_output.log一致性范式 (Console-Log Consistency Paradigm) | 终端输出与 web_output.log 逐行一致 |
+| 🔴 PY-CORE-014: 代码库卫生维护范式 (Codebase Hygiene Maintenance) | 死代码、临时文件与目录卫生 |
+| 🔴 PY-CORE-015: 清理目录白名单保护范式 (Clean Directory Whitelist Protection) | 项目根/祖先目录硬拦截先于白名单授权 |
+| 🔴 PY-CORE-016: 配置热读取范式 (Configuration Hot Reload) | config/ 全部配置签名缓存、改完即生效无需重启 |
+| 🔴 PY-CORE-017: 品类 + 品牌分层目录范式 (Category & Brand Layered Directory) | 保存目录/品类/品牌/商品文件夹名，品牌自动摘出与热读取 |
+| 🔴 PY-CORE-018: 缓存优先 + 变更增量刷新范式 (Cache-First Incremental Refresh) | 先读缓存 → 签名比对 → 只算变化 → 立刻写回，级联签名失效与单点标注入口 |
 | 📄 文档生成方法 (PY-CORE-021: skill.docx生成范式) | docx 生成流程与校验 |
 | 📐 双启动脚本同步范式 (PY-CORE-022) | run.sh / run.bat 1:1 同步要求 |
 | 📐 DOCX 文档生成范式 (PY-CORE-023) | 导航置顶第一页与生成校验规范 |
 | 📐 每日利润表读取范式 (PY-CORE-024) | 每日利润子表 A-F 列布局与聚合规则 |
+| 🟡 PY-CORE-026: 边界条件测试范式 (Edge Case Testing) | 空值、越界与异常输入覆盖 |
 | 📐 Excel 货号 E 列读取范式 (PY-CORE-027) | 平台子表仅读 E 列，货号正则 3-10 位 |
+| 🔴 PY-CORE-030: 字段名兼容性范式 (Field Name Compatibility) | 多字段名回退与兼容映射 |
 | 📐 大文件小范围修改临时脚本范式 (PY-CORE-035) | 大文件禁用全量重写，锚点式最小替换 |
-| 🔴 局域网媒体本地化范式 (LAN Media URL Localization) (PY-CORE-036) | 图片/视频换成当前局域网地址，JSON 四字段并存（加密版/解密版/源地址/本地路径） |
+| 🔴 PY-CORE-036: 局域网媒体本地化范式 (LAN Media URL Localization) | 图片/视频换成当前局域网地址，JSON 四字段并存（加密版/解密版/源地址/本地路径） |
+| 🟡 PY-CORE-037: Node.js依赖管理与补丁持久化范式 (Node.js Dependency & Patch Management) | 依赖锁定与 patch 持久化 |
+| 🔴 PY-CORE-038: PWA离线缓存范式 (Progressive Web App) | Service Worker 与离线可用 |
+| 🟡 PY-CORE-039: Python依赖管理范式 (Python Dependency Management) | requirements 与版本区间锁定 |
 | 📐 范式编号规则范式 (PY-CORE-040) | 前缀+三位数字、A-Z 位次累加与区间表 |
-| 🔴 全尺寸显示适配范式 (Responsive Display Adaptation) (PY-CORE-042) | 200px 智能手表/折叠屏外屏 ~ 38400px+ 300 寸以上 LED 墙全档适配（凡能上网的设备全覆盖），4K/8K/16K/25600/38400 续档 + 下限兜底，字号/容器/高度三支柱 |
+| 🔴 PY-CORE-042: 全尺寸显示适配范式 (Responsive Display Adaptation) | 200px 智能手表/折叠屏外屏 ~ 38400px+ 300 寸以上 LED 墙全档适配（凡能上网的设备全覆盖），4K/8K/16K/25600/38400 续档 + 下限兜底，字号/容器/高度三支柱 |
+| 🟡 PY-CORE-044: 安全修复验证测试范式 (Security Fix Verification Testing) | 修复后攻防用例全量回归 |
+| 🔴 PY-CORE-045: 安全漏洞防护范式 (Security Vulnerability Protection) | SSRF、注入与敏感信息防护 |
+| 🔴 PY-CORE-046: 智能版本号匹配算法 (Smart Version Number Matching Algorithm) | commit 与版本号智能匹配 |
 | 📐 安全审计零问题范式 (PY-CORE-047) | 总计问题必须为 0 的判定标准 |
 | 📐 终端实时日志接入范式 (PY-CORE-050) | sh / bat 实时日志双方案 |
-| 🔴 临时目录提交前清理范式 (Temp Directory Pre-Commit Purge) (PY-CORE-051) | temp/ 提交前必须归零、不入版本库 |
+| 🟡 PY-CORE-051: 临时目录提交前清理范式 (Temp Directory Pre-Commit Purge) | temp/ 提交前必须归零、不入版本库 |
 | 📐 文档内引用编号升序范式 (Within-Document Reference Ascending Order) (PY-CORE-054) | 全文档编号必须小号在前、大号在后 |
 | 📐 零缺陷全量验证范式 (Zero-Defect Full Coverage Verification) (PY-CORE-055) | 全量攻防 + 隐藏Bug清零 + 完整数据三合一判定 |
-| 🔴 项目根目录零删除权限范式 (Zero Delete Permission on Project Root) (PY-CORE-056) | 项目根与祖先目录删除能力恒为零、不可授予 |
-| 🔴 零中文输入拼音搜索范式 (Zero-Chinese-Input Pinyin Search) (PY-CORE-057) | 货号/描述/品牌/备注四类搜索全部支持拼音全拼与首字母 |
-| 🔴 零溢出导航栏居中范式 (Zero-Overflow Navbar Centering) (PY-CORE-058) | 折叠态标题居中 + 时间/Token 各占一排靠左 + 零横向溢出 + 零遮挡，200px~38400px 全档 Playwright 实测零缺陷 |
-| 🔴 零人工浏览器验证范式 (Zero-Manual Browser Verification) (PY-CORE-059) | 适配 / 布局类改动一律由 test/browser_adapt_test.py 用 Playwright 实测 273 档断言（28 类 171 款设备屏幕 → 156 档 + 看板 108 档 + 展开态 9 档），单次跑完必须 ≤ 10 秒，禁止 Selenium 与静态推演结论，离线可重复、退出码 0 才提交 |
-| 🔴 全设备零遗漏覆盖范式 (Zero-Skip Device Coverage) (PY-CORE-060) | 28 类 171 款已发布设备屏幕（手表 / 手环 / 小折叠内外屏 / 阔折叠 / 大折叠 / 三折叠 / 双屏手机 / 卷轴环绕屏 / 手机 / 平板 / 双屏折叠笔电 / 笔电 / 桌面 / 超宽 / 电视 / 投影 / LED 墙 / 条形屏 / 车机 / 车载副屏 / 标牌 / 智能家居 / 头显 / 电子纸）逐款进矩阵，缺一类即判失败 |
-| 🔴 零失效公式自愈范式 (Zero-Stale-Formula Self-Healing) (PY-CORE-061) | 写进表格的公式要么本身合法，要么被工具当场重写成合法公式；失效判定 / 模板过滤 / 表内体检 / 写后自证四道闸门 + 常驻兜底自愈（任意单元格三级降级重写、保存后多轮闭环）保证 `#REF!` 永不外泄 |
-| 🔴 零回退型号库双数据源范式 (Zero-Regression Dual-Source Model Library) (PY-CORE-062) | 联网公开型号库 + `file/` 商品 JSON 同轮合并落盘，别名二次剥离 + 配件/成色/颜色/年份四道过滤，联网全失败时本地词条照常落盘、识别能力不回退 |
+| 🔴 PY-CORE-056: 项目根目录零删除权限范式 (Zero Delete Permission on Project Root) | 项目根与祖先目录删除能力恒为零、不可授予 |
+| 🔴 PY-CORE-057: 零中文输入拼音搜索范式 (Zero-Chinese-Input Pinyin Search) | 货号/描述/品牌/备注四类搜索全部支持拼音全拼与首字母 |
+| 🔴 PY-CORE-058: 零溢出导航栏居中范式 (Zero-Overflow Navbar Centering) | 折叠态标题居中 + 时间/Token 各占一排靠左 + 零横向溢出 + 零遮挡，200px~38400px 全档 Playwright 实测零缺陷 |
+| 🔴 PY-CORE-059: 零人工浏览器验证范式 (Zero-Manual Browser Verification) | 适配 / 布局类改动一律由 test/browser_adapt_test.py 用 Playwright 实测 273 档断言（28 类 171 款设备屏幕 → 156 档 + 看板 108 档 + 展开态 9 档），单次跑完必须 ≤ 10 秒，禁止 Selenium 与静态推演结论，离线可重复、退出码 0 才提交 |
+| 🔴 PY-CORE-060: 全设备零遗漏覆盖范式 (Zero-Skip Device Coverage) | 28 类 171 款已发布设备屏幕（手表 / 手环 / 小折叠内外屏 / 阔折叠 / 大折叠 / 三折叠 / 双屏手机 / 卷轴环绕屏 / 手机 / 平板 / 双屏折叠笔电 / 笔电 / 桌面 / 超宽 / 电视 / 投影 / LED 墙 / 条形屏 / 车机 / 车载副屏 / 标牌 / 智能家居 / 头显 / 电子纸）逐款进矩阵，缺一类即判失败 |
+| 🔴 PY-CORE-061: 零失效公式自愈范式 (Zero-Stale-Formula Self-Healing) | 写进表格的公式要么本身合法，要么被工具当场重写成合法公式；失效判定 / 模板过滤 / 表内体检 / 写后自证四道闸门 + 常驻兜底自愈（任意单元格三级降级重写、保存后多轮闭环）保证 #REF! 永不外泄 |
+| 🔴 PY-CORE-062: 零回退型号库双数据源范式 (Zero-Regression Dual-Source Model Library) | 联网公开型号库 + file/ 商品 JSON 同轮合并落盘，别名二次剥离 + 配件/成色/颜色/年份四道过滤，联网全失败时本地词条照常落盘、识别能力不回退 |
+| 📊 完整代码范式汇总表 | 全部范式编号与标题速查 |
 | 🔄 最新更新 | 当前版本变更详情 |
 | 🛡️ 企业级防御性编程规范与安全标准 (Enterprise Security Standards) | 防御性编程与安全基线 |
+| 📚 早期版本历史记录 (v1.4.2 - v2.1.7) | v1.4.2 - v2.1.7 历史归档 |
+| 🔄 历史更新 (v3.8.90.06) | v3.8.90.06 变更明细 |
+| 🔄 历史更新 (v3.8.90.00) | v3.8.90.00 变更明细 |
+| 🔄 历史更新 (v3.8.89.32) | v3.8.89.32 变更明细 |
 | 🎯 核心原则 | 编码总纲与决策原则 |
 | 🔧 JavaScript 开发规范 (app.js) | 前端编码规范 |
 | 🐍 Python 开发规范 (main.py) - 完整版 | 后端编码规范 |
+| 📝 日志记录规范 | 日志级别、格式与落盘规范 |
+| 🛡️ 安全规范 | 输入校验、密钥与传输安全 |
+| 🧪 测试规范 | 单元、集成与回归测试要求 |
+| 📦 Git工作流规范 | 分支策略与提交信息格式 |
 | 🚨 常见问题 & 解决方案 (FAQ) | 高频问题与排查路径 |
+| 📊 性能监控指标 | 响应时延与资源占用基线 |
+| 📚 参考资源 | 外部文档与工具链接 |
+| 📋 完整Git提交历史摘要 (按DOC-CORE-002范式精简格式) | 提交历史精简摘要 |
 | 🔄 版本历史 | 历史版本归档索引 |
+| 🔧 前端售价显示"-"问题修复指南 (v3.8.89.12 专项排查) | 售价空值展示专项排查 |
+| 📋 完整Git提交历史详细记录 (按DOC-CORE-002范式) | 提交历史逐条明细 |
+| 🔴 JS-FRONT-001: 响应式体验一致性范式 (Responsive Experience Consistency) | 多端响应式体验一致性 |
+| 🛠️ 开发工具链规范 (Development Toolchain Standards) | 编辑器、钩子与构建工具 |
+| 📖 附录A: 字段映射速查表 (Field Mapping Reference) | 前后端字段映射速查 |
+| 📖 附录B: 常见问题排查指南 (Troubleshooting Guide) | 故障定位与排查步骤 |
+| 🟢 FE-CORE-001: 前端表格渲染规范 (Frontend Table Rendering) | 表格渲染与交互规范 |
+| 📊 版本记录 (v3.8.89.15) | v3.8.89.15 版本记录 |
+| 📊 版本记录 (v3.8.89.14) | v3.8.89.14 版本记录 |
+| 🟢 PY-FRONT-004: 差异化交互设计范式 (Differentiated Interaction Design) | 差异化交互与状态反馈 |
+| 📚 附录：项目管理技能文件 | 技能文件与目录清单 |
+| 🎯 最佳实践总结 | 落地经验与推荐做法 |
+| SSRF安全防护系统 (v3.8.89.21新增) | SSRF 防护校验与白名单 |
 
 ---
 
@@ -6329,7 +6370,7 @@ def _check_layout(metrics, scope, failures):
 
 ## 🔄 最新更新
 
-### v5.0.9.155 (2026-12-08) - 🔴 **main.py 精简到 15189 行（AST 等价、零功能退化）+ 双隧道稳定性根治（hostc 不再反复重启、CF 429 限流退避自动恢复）+ skill.docx 导航全量可跳转 + 安全审计唯一 MEDIUM「数据契约静默失败」清零；`/api/changelog` 全量 497 个版本 changes 零空、commit 零占位** - ① [main.py](main.py) 由 18021 行精简到 15189 行（目标 15000±200），全部变换均 AST 等价：单语句块头部单行化 155 处、相邻简单语句分号合并、超宽行按逗号/分号折行 203 处；函数/类清单逐项核对，仅移除 22 个零调用死函数与 3 个零引用模型类（`ssrf_safe_request`、`_is_private_ip`、`validate_request` 等在 HEAD 中只有定义、无任何调用点），在用的 SSRF 防护、目录白名单、进程清理、异常兜底全部保留；② hostc 反复重启根因修复：`read_output(proc)` 改为绑定本次进程对象，循环首行 `if tunnel_process is not proc: break`，全局换进程后旧线程自行退出，不再跨代重复捕获 URL，`poll()` / `stdout.read()` 全部改用局部 `proc`；③ 双 hostc 并发创建修复：新增 `tunnel_spawn_lock` 非阻塞抢占，启动线程与重启守护线程并发进入时只允许一个真正 spawn，另一个直接返回「启动中，跳过重复启动」；④ 备用 URL 源误读上次残留：`web_output.log` 是跨进程追加文件，改为只解析最近一条「hostc进程已启动」之后的本次会话日志段，不再读到上次运行的失效地址触发假异常重启；⑤ 优雅关闭加固：`graceful_shutdown` 显式 terminate/kill hostc 与 cloudflared 子进程，再按统一进程名常量 `kill_process_by_name()` 兜底清理，避免残留进程占住端口导致下次启动只剩单隧道；⑥ CF 429 限流自愈：`start_cloudflare_tunnel(max_attempts=1)` 单轮只尝试一次即返回，失败交由独立心跳守护 `cf_heartbeat_loop` 重试，与 hostc 重启计数彻底解耦，退避 120→240→480→900 秒封顶，心跳启动时继承启动阶段剩余等待时间，不再刚 429 完立刻二次撞限流；⑦ CF 状态可观测：新增 `cf_retry_state` 与 `_cf_mark_retry()` / `_cf_mark_ok()`，`/api/tunnel/status` 的 `cloudflare` 段新增 `retrying` / `next_retry_in` / `retry_attempts` / `last_error` / `status_message`，限流期间显示「🔄 正在自动重试恢复」而不是「未运行」；⑧ 守护线程与启动宽限：`tunnel_daemon_lock` 防重复创建守护线程，`hostc_startup_grace=40` 秒内不判重启，hostc 稳定运行时清零 `total_restart_count`，避免 50 次上限触发后守护线程整体停摆；⑨ 安全审计清零：`/api/products/by-description` 的 `_ambiguous()` 多义分支补 warning 日志（命中数量、描述长度、文件名），修掉唯一 1 个 MEDIUM「数据契约静默失败」，`test/security_audit.py` 总计问题 0、攻防 13/13 通过；⑩ 文档与版本：README.md / skill.md 同步写入本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成（导航第 3 列「🔗 点击跳转」全部命中 H2 书签），run.sh / run.bat 本次未改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量复核 497 个版本：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符 0
+### v5.0.9.155 (2026-12-08) - 🔴 **main.py 精简到 15189 行（AST 等价、零功能退化）+ 双隧道稳定性根治（hostc 不再反复重启、CF 429 限流退避自动恢复）+ skill.docx 导航全量可跳转 + 安全审计唯一 MEDIUM「数据契约静默失败」清零；`/api/changelog` 全量 497 个版本 changes 零空、commit 零占位** - ① [main.py](main.py) 由 18021 行精简到 15189 行（目标 15000±200），全部变换均 AST 等价：单语句块头部单行化 155 处、相邻简单语句分号合并、超宽行按逗号/分号折行 203 处；函数/类清单逐项核对，仅移除 22 个零调用死函数与 3 个零引用模型类（`ssrf_safe_request`、`_is_private_ip`、`validate_request` 等在 HEAD 中只有定义、无任何调用点），在用的 SSRF 防护、目录白名单、进程清理、异常兜底全部保留；② hostc 反复重启根因修复：`read_output(proc)` 改为绑定本次进程对象，循环首行 `if tunnel_process is not proc: break`，全局换进程后旧线程自行退出，不再跨代重复捕获 URL，`poll()` / `stdout.read()` 全部改用局部 `proc`；③ 双 hostc 并发创建修复：新增 `tunnel_spawn_lock` 非阻塞抢占，启动线程与重启守护线程并发进入时只允许一个真正 spawn，另一个直接返回「启动中，跳过重复启动」；④ 备用 URL 源误读上次残留：`web_output.log` 是跨进程追加文件，改为只解析最近一条「hostc进程已启动」之后的本次会话日志段，不再读到上次运行的失效地址触发假异常重启；⑤ 优雅关闭加固：`graceful_shutdown` 显式 terminate/kill hostc 与 cloudflared 子进程，再按统一进程名常量 `kill_process_by_name()` 兜底清理，避免残留进程占住端口导致下次启动只剩单隧道；⑥ CF 429 限流自愈：`start_cloudflare_tunnel(max_attempts=1)` 单轮只尝试一次即返回，失败交由独立心跳守护 `cf_heartbeat_loop` 重试，与 hostc 重启计数彻底解耦，退避 120→240→480→900 秒封顶，心跳启动时继承启动阶段剩余等待时间，不再刚 429 完立刻二次撞限流；⑦ CF 状态可观测：新增 `cf_retry_state` 与 `_cf_mark_retry()` / `_cf_mark_ok()`，`/api/tunnel/status` 的 `cloudflare` 段新增 `retrying` / `next_retry_in` / `retry_attempts` / `last_error` / `status_message`，限流期间显示「🔄 正在自动重试恢复」而不是「未运行」；⑧ 守护线程与启动宽限：`tunnel_daemon_lock` 防重复创建守护线程，`hostc_startup_grace=40` 秒内不判重启，hostc 稳定运行时清零 `total_restart_count`，避免 50 次上限触发后守护线程整体停摆；⑨ 安全审计清零：`/api/products/by-description` 的 `_ambiguous()` 多义分支补 warning 日志（命中数量、描述长度、文件名），修掉唯一 1 个 MEDIUM「数据契约静默失败」，`test/security_audit.py` 总计问题 0、攻防 13/13 通过；⑩ 文档与版本：README.md 的文档导航表与 skill.md 全量同步（80 行、0 行解析不到章节），两份文档 `diff` 0 行差异逐字节一致，skill.docx 由 skill.md 重新生成（导航第 3 列「🔗 点击跳转」全部命中 H2 书签），run.sh / run.bat 本次未改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量复核 497 个版本：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符 0
 
 #### 更新内容: 代码精简与双隧道稳定性根治
 
