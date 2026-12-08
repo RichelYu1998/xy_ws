@@ -801,7 +801,10 @@ _auto_encrypt_config()
 
 TUNNEL_CONFIG = {'cf_max_retries': 3, 'cf_retry_delay': 300, 'cf_retry_short_delay': 120,
         'cf_quick_tunnel_timeout': 120, 'cf_heartbeat_interval': 60, 'hostc_heartbeat_interval': 30,
-        'cf_retry_max_delay': 900, 'hostc_startup_grace': 40, 'hostc_url_wait': 30,
+        'cf_retry_max_delay': 900,
+        'cf_retry_long_delay': int(os.environ.get('CF_RETRY_LONG_DELAY', '3600')),
+        'cf_retry_long_after': int(os.environ.get('CF_RETRY_LONG_AFTER', '4')),
+        'hostc_startup_grace': 40, 'hostc_url_wait': 30,
         'url_verify_timeout': int(os.environ.get('URL_VERIFY_TIMEOUT', '15')),
         'url_verify_max_retries': int(os.environ.get('URL_VERIFY_MAX_RETRIES', '3')), }
 
@@ -8557,6 +8560,16 @@ def install_playwright_cdn():
 # 优雅关闭处理器 (v4.6) - 确保资源正确释放
 # ============================================================
 
+def _owns_tunnel_processes() -> bool:
+    """当前进程是否持有隧道子进程（只有 Web 服务主进程才算）
+
+    graceful_shutdown 由 atexit 注册，任何 main.py 进程退出都会执行它；
+    但 /run 启动的任务子进程（main.py --task ...）并不带 --web，也不持有隧道。
+    若子进程退出时也去 pkill hostc/cloudflared，就会误杀主进程正在运行的隧道，
+    表现为「每跑一次任务，hostc 与 CF 就被重启一次」的无限重启。
+    """
+    return '--web' in sys.argv or tunnel_process is not None or cf_process is not None
+
 def graceful_shutdown():
     """优雅关闭：清理所有资源"""
     global tunnel_process, cf_process
@@ -8564,19 +8577,21 @@ def graceful_shutdown():
 
     # 0. 先收掉隧道子进程：否则退出后 hostc / cloudflared 会残留占住端口，
     #    下次启动就会出现「只有一个隧道能起来」或端口被占用的假故障
-    for _proc, _name in ((tunnel_process, 'hostc'), (cf_process, 'cloudflare')):
-        if _proc is None: continue
-        try:
-            _proc.terminate(); _proc.wait(timeout=TIMEOUT_CONFIG['tunnel_process_wait'])
-        except Exception as exc: _swallow_exc(f'{_name} 隧道 terminate', exc)
-        try:
-            if _proc.poll() is None:
-                _proc.kill(); _module_logger.debug(f'[{_name}] 隧道进程已强制终止')
-        except Exception as exc: _swallow_exc(f'{_name} 隧道 kill', exc)
-    tunnel_process = None; cf_process = None
-    for _pname in (Environment.HOSTC_PROCESS_NAME, Environment.CLOUDFLARED_PROCESS_NAME):
-        try: Environment.kill_process_by_name(_pname)
-        except Exception as exc: _swallow_exc(f'kill_process_by_name({_pname})', exc)
+    #    注意：只能由持有隧道的 Web 主进程执行，任务子进程退出时不得清理
+    if _owns_tunnel_processes():
+        for _proc, _name in ((tunnel_process, 'hostc'), (cf_process, 'cloudflare')):
+            if _proc is None: continue
+            try:
+                _proc.terminate(); _proc.wait(timeout=TIMEOUT_CONFIG['tunnel_process_wait'])
+            except Exception as exc: _swallow_exc(f'{_name} 隧道 terminate', exc)
+            try:
+                if _proc.poll() is None:
+                    _proc.kill(); _module_logger.debug(f'[{_name}] 隧道进程已强制终止')
+            except Exception as exc: _swallow_exc(f'{_name} 隧道 kill', exc)
+        tunnel_process = None; cf_process = None
+        for _pname in (Environment.HOSTC_PROCESS_NAME, Environment.CLOUDFLARED_PROCESS_NAME):
+            try: Environment.kill_process_by_name(_pname)
+            except Exception as exc: _swallow_exc(f'kill_process_by_name({_pname})', exc)
 
     # 1. 停止所有运行中的任务
     if tasks:
@@ -14511,6 +14526,21 @@ ingress:
 
             return tunnel_id, config_yml_path
 
+        def _kill_stale_cloudflared():
+            """清理本项目残留的 cloudflared 进程
+
+            旧实现用进程名 'cloudflared' 走 pkill -f，会命中同机所有 cloudflared 实例
+            （含其它项目的隧道）；这里只按本项目二进制路径匹配，既清掉残留又不误杀别人。
+            """
+            try:
+                if Environment.IS_WINDOWS: Environment.kill_process_by_name(Environment.CLOUDFLARED_PROCESS_NAME)
+                else:
+                    _cf_dir = os.path.join(str(PROJECT_DIR), 'tools', 'cloudflared')
+                    subprocess.run(['pkill', '-f', _cf_dir], capture_output=True,
+                            timeout=TIMEOUT_CONFIG['subprocess_wait'])
+            except (subprocess.SubprocessError, OSError) as e:
+                logger.debug(f"[Cloudflare] ⚠️ 清理残留 cloudflared 失败: {e}")
+
         def start_cloudflare_tunnel(port=None, timeout=None, max_attempts=None):
             if timeout is None: timeout = TUNNEL_CONFIG['cf_quick_tunnel_timeout']
             """启动 Cloudflare Tunnel（Plan A: Named Tunnel → Plan B: Quick Tunnel，保底至少成功一个）
@@ -14535,7 +14565,7 @@ ingress:
                         log_print(f"[Cloudflare] ⚠️ 终止旧进程异常: {e}")
                     cf_process = None; cf_url = None; time.sleep(1)
 
-            Environment.kill_process_by_name(Environment.CLOUDFLARED_PROCESS_NAME)
+            _kill_stale_cloudflared()
             named_config = _detect_named_tunnel_config()
 
 
@@ -14689,10 +14719,17 @@ ingress:
             cf_restart_cooldown = time.time() + _init_wait if _init_wait > 0 else 0
 
             def _cf_next_cooldown():
-                """重启失败时按指数退避延长冷却（120→240→480→900秒上限），避免持续撞 429 把限流窗口拖长"""
+                """重启失败时按指数退避延长冷却（120→240→480→900 秒，连续多次仍失败则拉长到 1 小时）
+
+                429 是 Cloudflare 对出口 IP 的限流：短间隔反复申请会持续刷新限流窗口，
+                越重试越恢复不了。所以连续失败达到阈值后改为长冷却，把配额留给它自然恢复。
+                """
                 nonlocal cf_retry_streak
-                delay = min(TUNNEL_CONFIG['cf_retry_short_delay'] * (2 ** min(cf_retry_streak, 3)),
-                        TUNNEL_CONFIG['cf_retry_max_delay'])
+                if cf_retry_streak >= TUNNEL_CONFIG['cf_retry_long_after']:
+                    delay = TUNNEL_CONFIG['cf_retry_long_delay']
+                else:
+                    delay = min(TUNNEL_CONFIG['cf_retry_short_delay'] * (2 ** min(cf_retry_streak, 3)),
+                            TUNNEL_CONFIG['cf_retry_max_delay'])
                 cf_retry_streak += 1; return delay
 
             def _cf_mark_retry(error_text, cooldown):

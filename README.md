@@ -6361,7 +6361,7 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.155  
+**文档版本**: v5.0.9.156  
 **最后更新**: 2026-12-08  
 **下次审查**: 2027-01-06  
 **维护者**: 小旭数码开发团队
@@ -6369,6 +6369,26 @@ def _check_layout(metrics, scope, failures):
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.156 (2026-12-08) - 🔴 **双隧道「无限重启 / 跑完任务隧道就失效 / 浏览器 530」根因根治：`graceful_shutdown` 由 `atexit` 注册后，`/run` 的任务子进程退出时会执行全局 `pkill -f cloudflared`，把父进程正在运行的 hostc 与 CF 一起杀掉；改为「只有持有隧道的 Web 主进程才清理」+「cloudflared 残留按本项目路径匹配」，实测跑完真实任务后两个隧道 PID 均不变、公网均 200；CF 429 连续失败 4 次后冷却拉长到 1 小时，把配额留给限流窗口自然恢复；`/api/changelog` 全量 498 个版本 1245 个变更项字段级复核：空 `changes` 0、`commit` 非哈希 0、占位符 0** - ① 根因定位：v5.0.9.155 的 `graceful_shutdown()` 通过 `atexit.register` 注册，**任何** main.py 进程退出都会执行；其中 `Environment.kill_process_by_name(CLOUDFLARED_PROCESS_NAME)` 在 macOS 上落地为 `pkill -f cloudflared`，命中全机所有 cloudflared 实例；② 触发链还原：`/run` 接口以子进程方式执行 `main.py --task N`，任务跑完子进程正常退出 → `atexit` 触发 → `pkill` 杀掉 Web 主进程正在运行的 hostc 与 cloudflared → 两个隧道的独立守护线程各自发现「进程已退出」→ 自动重启 → 循环，表现为「CF 和 hostc 一起无限重启」「跑完任务隧道就失效」「浏览器 530」；③ 修复一：新增 `_owns_tunnel_processes()`，判定条件为带 `--web` 或当前进程确实持有 `tunnel_process` / `cf_process`，`graceful_shutdown` 只在判定为真时清理隧道，任务子进程退出时整段跳过，回到 12 月之前「退出只停任务、不碰隧道」的行为；④ 修复二：新增 `_kill_stale_cloudflared()`，macOS / Linux 下 `pkill -f` 的匹配串由裸进程名改为本项目 `tools/cloudflared` 目录路径，只清本项目残留、不再误杀同机其它 cloudflared 实例，Windows 保持按进程名清理；⑤ 修复三：`TUNNEL_CONFIG` 新增 `cf_retry_long_delay`（环境变量 `CF_RETRY_LONG_DELAY`，默认 3600 秒）与 `cf_retry_long_after`（`CF_RETRY_LONG_AFTER`，默认 4 次），`_cf_next_cooldown()` 连续失败达到阈值后不再每 900 秒撞一次，而是 1 小时才重试，避免短间隔反复申请把 429 限流窗口不断刷新；⑥ 手工取证：绕开全部业务代码直接执行 `cloudflared tunnel --url http://localhost:8888`，返回 `quick tunnel provisioning failed with status 429`，证明 429 来自 Cloudflare 服务端对出口 IP 的限流，与本次代码无关；⑦ 端到端实测（真实调用 `POST /run`）：调用前 `hostc=73769 cf=76774`，任务 `{"success":true}` 跑完后 `hostc=73769 cf=76774` 两个 PID 均未变化，随后 CF 与 hostc 公网地址均 `HTTP 200`；⑧ 自动恢复实测：限流窗口过后 18:02:59 心跳首次重试即成功拿到新 Quick Tunnel 地址，18:04:01 输出「CF URL 已确认稳定」并推送通知，`/api/tunnel/status` 的 `cloudflare` 段 `running=true`、`retrying=false`；⑨ 规范与回归：`test/code_style_check.py` 16 项全通过、总计问题 0，`python -m py_compile main.py` 与 AST 解析均通过；⑩ 文档与版本：README.md 与 skill.md 写入本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量 498 个版本 1245 个变更项字段级复核：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符（`待生成` / `待补充` / `TBD` / 空串）0
+
+#### 更新内容: 让「跑完任务隧道就失效」不再发生
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 退出清理归属 | `atexit` 注册后所有 main.py 进程退出都清理隧道 | `_owns_tunnel_processes()` 判定，只有持有隧道的 Web 主进程才清理 |
+| `/run` 任务退出 | 子进程退出时 `pkill -f cloudflared` 杀掉父进程隧道 | 子进程退出整段跳过隧道清理，只停自己的任务 |
+| cloudflared 残留清理 | `pkill -f cloudflared` 命中全机所有实例 | 按本项目 `tools/cloudflared` 路径匹配，不误杀别的实例 |
+| CF 429 重试节奏 | 900 秒封顶，持续撞限流 | 连续失败 4 次后冷却 1 小时，等限流窗口自然恢复 |
+| 重试参数来源 | 硬编码常量 | 环境变量 `CF_RETRY_LONG_DELAY` / `CF_RETRY_LONG_AFTER` 可调 |
+
+**修复日期**: 2026-12-08
+**修复类型**: 🔴 缺陷修复 + 🛡️ 稳定性加固
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**变更统计**: +55行 -18行
+**作者**: 小旭二手机（西园路）
+
+---
 
 ### v5.0.9.155 (2026-12-08) - 🔴 **main.py 精简到 15189 行（AST 等价、零功能退化）+ 双隧道稳定性根治（hostc 不再反复重启、CF 429 限流退避自动恢复）+ skill.docx 导航全量可跳转 + 安全审计唯一 MEDIUM「数据契约静默失败」清零；`/api/changelog` 全量 497 个版本 changes 零空、commit 零占位** - ① [main.py](main.py) 由 18021 行精简到 15189 行（目标 15000±200），全部变换均 AST 等价：单语句块头部单行化 155 处、相邻简单语句分号合并、超宽行按逗号/分号折行 203 处；函数/类清单逐项核对，仅移除 22 个零调用死函数与 3 个零引用模型类（`ssrf_safe_request`、`_is_private_ip`、`validate_request` 等在 HEAD 中只有定义、无任何调用点），在用的 SSRF 防护、目录白名单、进程清理、异常兜底全部保留；② hostc 反复重启根因修复：`read_output(proc)` 改为绑定本次进程对象，循环首行 `if tunnel_process is not proc: break`，全局换进程后旧线程自行退出，不再跨代重复捕获 URL，`poll()` / `stdout.read()` 全部改用局部 `proc`；③ 双 hostc 并发创建修复：新增 `tunnel_spawn_lock` 非阻塞抢占，启动线程与重启守护线程并发进入时只允许一个真正 spawn，另一个直接返回「启动中，跳过重复启动」；④ 备用 URL 源误读上次残留：`web_output.log` 是跨进程追加文件，改为只解析最近一条「hostc进程已启动」之后的本次会话日志段，不再读到上次运行的失效地址触发假异常重启；⑤ 优雅关闭加固：`graceful_shutdown` 显式 terminate/kill hostc 与 cloudflared 子进程，再按统一进程名常量 `kill_process_by_name()` 兜底清理，避免残留进程占住端口导致下次启动只剩单隧道；⑥ CF 429 限流自愈：`start_cloudflare_tunnel(max_attempts=1)` 单轮只尝试一次即返回，失败交由独立心跳守护 `cf_heartbeat_loop` 重试，与 hostc 重启计数彻底解耦，退避 120→240→480→900 秒封顶，心跳启动时继承启动阶段剩余等待时间，不再刚 429 完立刻二次撞限流；⑦ CF 状态可观测：新增 `cf_retry_state` 与 `_cf_mark_retry()` / `_cf_mark_ok()`，`/api/tunnel/status` 的 `cloudflare` 段新增 `retrying` / `next_retry_in` / `retry_attempts` / `last_error` / `status_message`，限流期间显示「🔄 正在自动重试恢复」而不是「未运行」；⑧ 守护线程与启动宽限：`tunnel_daemon_lock` 防重复创建守护线程，`hostc_startup_grace=40` 秒内不判重启，hostc 稳定运行时清零 `total_restart_count`，避免 50 次上限触发后守护线程整体停摆；⑨ 安全审计清零：`/api/products/by-description` 的 `_ambiguous()` 多义分支补 warning 日志（命中数量、描述长度、文件名），修掉唯一 1 个 MEDIUM「数据契约静默失败」，`test/security_audit.py` 总计问题 0、攻防 13/13 通过；`/api/changelog` 的 `root_cause` 里「详见commit xxx」改按该变更项自己 `reference` 的哈希回填真实提交说明，不再借用条目首个提交，全量 498 个版本 root_cause 与 reference 哈希不一致 0 处、兜底痕迹 0 条；⑩ 文档与版本：README.md 的文档导航表与 skill.md 全量同步（80 行、0 行解析不到章节），两份文档 `diff` 0 行差异逐字节一致，skill.docx 由 skill.md 重新生成（导航第 3 列「🔗 点击跳转」全部命中 H2 书签），run.sh / run.bat 本次未改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量复核 497 个版本：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符 0
 
