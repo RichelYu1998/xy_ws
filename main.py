@@ -13192,13 +13192,19 @@ if __name__ == '__main__':
                             ch_title = f'{entry_version} {ch_tag}'; ch['title'] = ch_title
                         problem = ch.setdefault('problem', {}); solution = ch.setdefault('solution', {})
                         _root_text = _clean_value(problem.get('root_cause'))
-                        _commit_subject = (_git_subject_cache.get(_first_commit.lower()) or _git_meta.get('subject') or '' )
+                        _ch_ref = re.search(r'\b[0-9a-fA-F]{7,10}\b', str(solution.get('reference') or ''))
+                        _ch_commit = _ch_ref.group(0).lower() if _ch_ref else _first_commit
+                        _commit_subject = _git_subject_cache.get(_ch_commit) or (_git_meta_cache.get(_ch_commit) or {}).get(
+                                'subject') or ''
+                        if not _commit_subject and _ch_commit != _first_commit:
+                            _ch_commit = _first_commit
+                            _commit_subject = _git_subject_cache.get(_ch_commit) or _git_meta.get('subject') or ''
                         if _root_text.startswith('详见') and _commit_subject:
-                            problem['root_cause'] = f'提交 {_first_commit} 的改动说明: {_commit_subject}'
+                            problem['root_cause'] = f'提交 {_ch_commit} 的改动说明: {_commit_subject}'
                         if _is_placeholder(problem.get('phenomenon')):
                             problem['phenomenon'] = f'版本{entry_version}（{entry_date}）变更: {ch_title}'
                         if _is_placeholder(problem.get('root_cause')):
-                            if _commit_subject: problem['root_cause'] = f'提交 {_first_commit} 的改动说明: {_commit_subject}'
+                            if _commit_subject: problem['root_cause'] = f'提交 {_ch_commit} 的改动说明: {_commit_subject}'
                             else: problem['root_cause'] = f'详见提交记录 {meta_commit} 及 README.md 版本{entry_version}章节'
                         if _is_placeholder(problem.get('scope')): problem['scope'] = meta_files
                         if _is_placeholder(solution.get('implementation')):
