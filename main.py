@@ -13096,6 +13096,32 @@ if __name__ == '__main__':
                         logger.debug(f'[api_changelog] 批量读取提交明细失败: {e}')
                     return metas
 
+                def _git_readme_blame_commits():
+                    """一次 git blame 解析 README.md 版本标题行的引入提交，产出「版本号 -> 真实短哈希」
+
+                    `git log --grep` 只能命中提交标题里带版本号的提交；部分版本条目是跟其它提交一起落盘的，
+                    标题里没有版本号，旧逻辑会把「当前 HEAD」当作该版本提交（格式合法但归属错误）。
+                    blame 能精确回答「这行版本标题是哪次提交写进去的」，是这类版本唯一的真实来源。
+                    """
+                    version_commits = {}
+                    try:
+                        proc = subprocess.run(['git', 'blame', '--line-porcelain', 'README.md'],
+                                capture_output=True, text=True, timeout=_git_batch_timeout(), cwd=PROJECT_DIR)
+                        if proc.returncode != 0: return version_commits
+                        current_hash = ''
+                        for line in proc.stdout.splitlines():
+                            if line.startswith('\t'):
+                                if current_hash:
+                                    token = re.match(r'### v(\d+(?:\.\d+)+)', line[1:])
+                                    if token: version_commits.setdefault(token.group(1), current_hash[:8])
+                                continue
+                            parts = line.split()
+                            if len(parts) >= 3 and len(parts[0]) == 40:
+                                current_hash = parts[0].lower()
+                    except (subprocess.SubprocessError, OSError) as e:  # [HANDLED]
+                        logger.debug(f'[api_changelog] README blame 解析失败: {e}')
+                    return version_commits
+
                 def _git_head_commit():
                     """取当前仓库最新提交哈希，作为「该版本无独立提交」时的真实参照"""
                     try:
@@ -13130,30 +13156,34 @@ if __name__ == '__main__':
                     if _first and _is_placeholder(_clean_value(_entry.get('date'))): _pending_subjects.add(_first)
                 _git_meta_cache = {}; _version_commit_cache = {}
                 _head_commit = ''; _git_subject_cache = {}; _git_date_cache = {}; _real_prefixes = set()
+                _blame_commits = {}
 
                 def _collect_git_data():
                     _version_commits, _subjects, _dates = _git_history_index(_pending_versions)
+                    _blame = _git_readme_blame_commits() if _pending_versions else {}
                     _meta_hashes = set(_pending_commits); _sub_hashes = set(_pending_subjects)
                     for _hash_text in _version_commits.values():
                         _first_hash = _hash_text.split(',')[0].strip()
                         if _first_hash:
                             _meta_hashes.add(_first_hash); _sub_hashes.add(_first_hash)
+                    for _blame_hash in _blame.values():
+                        _meta_hashes.add(_blame_hash); _sub_hashes.add(_blame_hash)
                     _missing = {h for h in _sub_hashes if h and h.lower() not in _subjects}
                     if _missing:
                         _extra_subjects, _extra_dates = _git_subjects(_missing); _subjects.update(_extra_subjects)
                         _dates.update(_extra_dates)
                     _metas = _git_metas(_meta_hashes); _prefixes = _git_prefixes()
-                    logger.info(f'[api_changelog] Git 批量读取: 版本哈希 {len(_version_commits)} / 提交标题 {len(_subjects)}' f' / 提交日期 {len(_dates)} / 提交明细 {len(_metas)} / 真实前缀 {len(_prefixes)}' )
-                    return (_metas, _version_commits, _git_head_commit(), _subjects, _dates, _prefixes )
+                    logger.info(f'[api_changelog] Git 批量读取: 版本哈希 {len(_version_commits)} / blame 归属 {len(_blame)}' f' / 提交标题 {len(_subjects)} / 提交日期 {len(_dates)} / 提交明细 {len(_metas)} / 真实前缀 {len(_prefixes)}' )
+                    return (_metas, _version_commits, _git_head_commit(), _subjects, _dates, _prefixes, _blame)
 
                 try:
                     (_git_meta_cache, _version_commit_cache, _head_commit, _git_subject_cache, _git_date_cache,
-                            _real_prefixes ) = await asyncio.get_running_loop().run_in_executor(_blocking_io_executor,
-                                    _collect_git_data)
+                            _real_prefixes, _blame_commits ) = await asyncio.get_running_loop().run_in_executor(
+                                    _blocking_io_executor, _collect_git_data)
                 except Exception as e:  # [HANDLED]
                     logger.debug(f'[api_changelog] 批量读取 Git 明细失败: {e}')
                     _git_meta_cache, _version_commit_cache, _head_commit = {}, {}, ''
-                    _git_subject_cache, _git_date_cache, _real_prefixes = {}, {}, set()
+                    _git_subject_cache, _git_date_cache, _real_prefixes, _blame_commits = {}, {}, set(), {}
 
                 def _filter_real_hashes(text, fallback):
                     """把文本里不存在的提交哈希替换为该条目的真实提交，避免出现查不到的哈希"""
@@ -13177,6 +13207,7 @@ if __name__ == '__main__':
                         meta_commit = ', '.join(_real_tokens[:5])
                     if not meta_commit: meta_commit = _commit_lookup.get(entry_version, '')
                     if not meta_commit: meta_commit = _sanitize_commit(_version_commit_cache.get(entry_version, ''))
+                    if not meta_commit: meta_commit = _sanitize_commit(_blame_commits.get(entry_version, ''))
                     if not meta_commit: meta_commit = _head_commit
                     meta['commit'] = meta_commit; _first_commit = meta_commit.split(',')[0].strip()
                     _git_meta = _git_meta_cache.get(_first_commit) or {}

@@ -6370,7 +6370,7 @@ def _check_layout(metrics, scope, failures):
 
 ## 🔄 最新更新
 
-### v5.0.9.156 (2026-12-08) - 🔴 **双隧道「无限重启 / 跑完任务隧道就失效 / 浏览器 530」根因根治：`graceful_shutdown` 由 `atexit` 注册后，`/run` 的任务子进程退出时会执行全局 `pkill -f cloudflared`，把父进程正在运行的 hostc 与 CF 一起杀掉；改为「只有持有隧道的 Web 主进程才清理」+「cloudflared 残留按本项目路径匹配」，实测跑完真实任务后两个隧道 PID 均不变、公网均 200；CF 429 连续失败 4 次后冷却拉长到 1 小时，把配额留给限流窗口自然恢复；`/api/changelog` 全量 498 个版本 1245 个变更项字段级复核：空 `changes` 0、`commit` 非哈希 0、占位符 0** - ① 根因定位：v5.0.9.155 的 `graceful_shutdown()` 通过 `atexit.register` 注册，**任何** main.py 进程退出都会执行；其中 `Environment.kill_process_by_name(CLOUDFLARED_PROCESS_NAME)` 在 macOS 上落地为 `pkill -f cloudflared`，命中全机所有 cloudflared 实例；② 触发链还原：`/run` 接口以子进程方式执行 `main.py --task N`，任务跑完子进程正常退出 → `atexit` 触发 → `pkill` 杀掉 Web 主进程正在运行的 hostc 与 cloudflared → 两个隧道的独立守护线程各自发现「进程已退出」→ 自动重启 → 循环，表现为「CF 和 hostc 一起无限重启」「跑完任务隧道就失效」「浏览器 530」；③ 修复一：新增 `_owns_tunnel_processes()`，判定条件为带 `--web` 或当前进程确实持有 `tunnel_process` / `cf_process`，`graceful_shutdown` 只在判定为真时清理隧道，任务子进程退出时整段跳过，回到 12 月之前「退出只停任务、不碰隧道」的行为；④ 修复二：新增 `_kill_stale_cloudflared()`，macOS / Linux 下 `pkill -f` 的匹配串由裸进程名改为本项目 `tools/cloudflared` 目录路径，只清本项目残留、不再误杀同机其它 cloudflared 实例，Windows 保持按进程名清理；⑤ 修复三：`TUNNEL_CONFIG` 新增 `cf_retry_long_delay`（环境变量 `CF_RETRY_LONG_DELAY`，默认 3600 秒）与 `cf_retry_long_after`（`CF_RETRY_LONG_AFTER`，默认 4 次），`_cf_next_cooldown()` 连续失败达到阈值后不再每 900 秒撞一次，而是 1 小时才重试，避免短间隔反复申请把 429 限流窗口不断刷新；⑥ 手工取证：绕开全部业务代码直接执行 `cloudflared tunnel --url http://localhost:8888`，返回 `quick tunnel provisioning failed with status 429`，证明 429 来自 Cloudflare 服务端对出口 IP 的限流，与本次代码无关；⑦ 端到端实测（真实调用 `POST /run`）：调用前 `hostc=73769 cf=76774`，任务 `{"success":true}` 跑完后 `hostc=73769 cf=76774` 两个 PID 均未变化，随后 CF 与 hostc 公网地址均 `HTTP 200`；⑧ 自动恢复实测：限流窗口过后 18:02:59 心跳首次重试即成功拿到新 Quick Tunnel 地址，18:04:01 输出「CF URL 已确认稳定」并推送通知，`/api/tunnel/status` 的 `cloudflare` 段 `running=true`、`retrying=false`；⑨ 规范与回归：`test/code_style_check.py` 16 项全通过、总计问题 0，`python -m py_compile main.py` 与 AST 解析均通过；⑩ 文档与版本：README.md 与 skill.md 写入本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量 498 个版本 1245 个变更项字段级复核：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符（`待生成` / `待补充` / `TBD` / 空串）0
+### v5.0.9.156 (2026-12-08) - 🔴 **双隧道「无限重启 / 跑完任务隧道就失效 / 浏览器 530」根因根治：`graceful_shutdown` 由 `atexit` 注册后，`/run` 的任务子进程退出时会执行全局 `pkill -f cloudflared`，把父进程正在运行的 hostc 与 CF 一起杀掉；改为「只有持有隧道的 Web 主进程才清理」+「cloudflared 残留按本项目路径匹配」，实测跑完真实任务后两个隧道 PID 均不变、公网均 200；CF 429 连续失败 4 次后冷却拉长到 1 小时，把配额留给限流窗口自然恢复；`/api/changelog` 全量 499 个版本 1246 个变更项字段级复核：空 `changes` 0、`commit` 非哈希 0、占位符 0** - ① 根因定位：v5.0.9.155 的 `graceful_shutdown()` 通过 `atexit.register` 注册，**任何** main.py 进程退出都会执行；其中 `Environment.kill_process_by_name(CLOUDFLARED_PROCESS_NAME)` 在 macOS 上落地为 `pkill -f cloudflared`，命中全机所有 cloudflared 实例；② 触发链还原：`/run` 接口以子进程方式执行 `main.py --task N`，任务跑完子进程正常退出 → `atexit` 触发 → `pkill` 杀掉 Web 主进程正在运行的 hostc 与 cloudflared → 两个隧道的独立守护线程各自发现「进程已退出」→ 自动重启 → 循环，表现为「CF 和 hostc 一起无限重启」「跑完任务隧道就失效」「浏览器 530」；③ 修复一：新增 `_owns_tunnel_processes()`，判定条件为带 `--web` 或当前进程确实持有 `tunnel_process` / `cf_process`，`graceful_shutdown` 只在判定为真时清理隧道，任务子进程退出时整段跳过，回到 12 月之前「退出只停任务、不碰隧道」的行为；④ 修复二：新增 `_kill_stale_cloudflared()`，macOS / Linux 下 `pkill -f` 的匹配串由裸进程名改为本项目 `tools/cloudflared` 目录路径，只清本项目残留、不再误杀同机其它 cloudflared 实例，Windows 保持按进程名清理；⑤ 修复三：`TUNNEL_CONFIG` 新增 `cf_retry_long_delay`（环境变量 `CF_RETRY_LONG_DELAY`，默认 3600 秒）与 `cf_retry_long_after`（`CF_RETRY_LONG_AFTER`，默认 4 次），`_cf_next_cooldown()` 连续失败达到阈值后不再每 900 秒撞一次，而是 1 小时才重试，避免短间隔反复申请把 429 限流窗口不断刷新；⑥ 手工取证：绕开全部业务代码直接执行 `cloudflared tunnel --url http://localhost:8888`，返回 `quick tunnel provisioning failed with status 429`，证明 429 来自 Cloudflare 服务端对出口 IP 的限流，与本次代码无关；⑦ 端到端实测（真实调用 `POST /run`）：调用前 `hostc=73769 cf=76774`，任务 `{"success":true}` 跑完后 `hostc=73769 cf=76774` 两个 PID 均未变化，随后 CF 与 hostc 公网地址均 `HTTP 200`；⑧ 自动恢复实测：限流窗口过后 18:02:59 心跳首次重试即成功拿到新 Quick Tunnel 地址，18:04:01 输出「CF URL 已确认稳定」并推送通知，`/api/tunnel/status` 的 `cloudflare` 段 `running=true`、`retrying=false`；⑨ 规范与回归：`test/code_style_check.py` 16 项全通过、总计问题 0，`python -m py_compile main.py` 与 AST 解析均通过；⑩ Commit 归属修正：新增 `_git_readme_blame_commits()`，一次 `git blame --line-porcelain README.md` 解析「版本标题行由哪次提交写入」，替代原来「查不到就填当前 HEAD」的兜底——v5.0.9.149~153 原先被错填成当时 HEAD `adb5d94a`（格式合法但归属错误），修正后全部归属到真实写入提交 `c02c01f4`；同时按规范模板补齐 v5.0.9.149~156 共 8 个版本缺失的 `**Commit**` 行，499 个版本条目缺 Commit 行 0 个；⑪ 文档与版本：README.md 与 skill.md 写入本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量 499 个版本 1246 个变更项字段级复核：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符（`待生成` / `待补充` / `TBD` / 空串）0
 
 #### 更新内容: 让「跑完任务隧道就失效」不再发生
 
@@ -6385,6 +6385,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-08
 **修复类型**: 🔴 缺陷修复 + 🛡️ 稳定性加固
 **影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: adb5d94a
 **变更统计**: +55行 -18行
 **作者**: 小旭二手机（西园路）
 
@@ -6408,6 +6409,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-08  
 **修复类型**: 🔴 缺陷修复 + ⚡ 性能优化 + 🏗️ 架构优化  
 **影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: f46dff0f
 **变更统计**: +5167行 -10287行  
 **作者**: 小旭二手机（西园路）
 
@@ -6429,6 +6431,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-06  
 **修复类型**: ✨ 能力增强 + 🏗️ 架构优化  
 **影响文件**: [main.py](main.py), [config/brands_models.txt](config/brands_models.txt), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: c02c01f4
 **变更统计**: +141行 -12行  
 **作者**: 小旭二手机（西园路）
 
@@ -6449,6 +6452,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-06  
 **修复类型**: 🐛 缺陷修复 + ✨ 能力增强  
 **影响文件**: [main.py](main.py), [config/brands.txt](config/brands.txt), [config/brands.example.txt](config/brands.example.txt), [config/brand_rules.txt](config/brand_rules.txt), [config/brand_rules.example.txt](config/brand_rules.example.txt), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: c02c01f4
 **变更统计**: +96行 -24行  
 **作者**: 小旭二手机（西园路）
 
@@ -6470,6 +6474,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-06  
 **修复类型**: 🔧 重构 + 🐛 缺陷修复  
 **影响文件**: [main.py](main.py), [config/brand_rules.txt](config/brand_rules.txt), [config/brand_rules.example.txt](config/brand_rules.example.txt), [config/brands.txt](config/brands.txt), [config/brands.example.txt](config/brands.example.txt), [config/brands_models.txt](config/brands_models.txt), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: c02c01f4
 **变更统计**: +115行 -78行  
 **作者**: 小旭二手机（西园路）
 
@@ -6491,6 +6496,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-06  
 **修复类型**: 🐛 缺陷修复 + 📝 文档更新  
 **影响文件**: [test/generate_docx.py](test/generate_docx.py), [skill.docx](skill.docx), [README.md](README.md), [skill.md](skill.md)  
+**Commit**: c02c01f4
 **变更统计**: +95行 -10行  
 **作者**: 小旭二手机（西园路）
 
@@ -6511,6 +6517,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-06  
 **修复类型**: 🛡️ 稳定性加固 + 🐛 缺陷修复 + 📝 文档更新  
 **影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: c02c01f4
 **变更统计**: +46行 -12行  
 **作者**: 小旭二手机（西园路）
 
@@ -6532,6 +6539,7 @@ def _check_layout(metrics, scope, failures):
 **修复日期**: 2026-12-06  
 **修复类型**: ✨ 功能增强 + 📝 文档更新  
 **影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**Commit**: c02c01f4
 **变更统计**: +300行 -40行  
 **作者**: 小旭二手机（西园路）
 
