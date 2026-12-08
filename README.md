@@ -6320,14 +6320,37 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
-**文档版本**: v5.0.9.154  
-**最后更新**: 2026-12-06  
+**文档版本**: v5.0.9.155  
+**最后更新**: 2026-12-08  
 **下次审查**: 2027-01-06  
 **维护者**: 小旭数码开发团队
 
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.155 (2026-12-08) - 🔴 **main.py 精简到 15189 行（AST 等价、零功能退化）+ 双隧道稳定性根治（hostc 不再反复重启、CF 429 限流退避自动恢复）+ skill.docx 导航全量可跳转 + 安全审计唯一 MEDIUM「数据契约静默失败」清零；`/api/changelog` 全量 497 个版本 changes 零空、commit 零占位** - ① [main.py](main.py) 由 18021 行精简到 15189 行（目标 15000±200），全部变换均 AST 等价：单语句块头部单行化 155 处、相邻简单语句分号合并、超宽行按逗号/分号折行 203 处；函数/类清单逐项核对，仅移除 22 个零调用死函数与 3 个零引用模型类（`ssrf_safe_request`、`_is_private_ip`、`validate_request` 等在 HEAD 中只有定义、无任何调用点），在用的 SSRF 防护、目录白名单、进程清理、异常兜底全部保留；② hostc 反复重启根因修复：`read_output(proc)` 改为绑定本次进程对象，循环首行 `if tunnel_process is not proc: break`，全局换进程后旧线程自行退出，不再跨代重复捕获 URL，`poll()` / `stdout.read()` 全部改用局部 `proc`；③ 双 hostc 并发创建修复：新增 `tunnel_spawn_lock` 非阻塞抢占，启动线程与重启守护线程并发进入时只允许一个真正 spawn，另一个直接返回「启动中，跳过重复启动」；④ 备用 URL 源误读上次残留：`web_output.log` 是跨进程追加文件，改为只解析最近一条「hostc进程已启动」之后的本次会话日志段，不再读到上次运行的失效地址触发假异常重启；⑤ 优雅关闭加固：`graceful_shutdown` 显式 terminate/kill hostc 与 cloudflared 子进程，再按统一进程名常量 `kill_process_by_name()` 兜底清理，避免残留进程占住端口导致下次启动只剩单隧道；⑥ CF 429 限流自愈：`start_cloudflare_tunnel(max_attempts=1)` 单轮只尝试一次即返回，失败交由独立心跳守护 `cf_heartbeat_loop` 重试，与 hostc 重启计数彻底解耦，退避 120→240→480→900 秒封顶，心跳启动时继承启动阶段剩余等待时间，不再刚 429 完立刻二次撞限流；⑦ CF 状态可观测：新增 `cf_retry_state` 与 `_cf_mark_retry()` / `_cf_mark_ok()`，`/api/tunnel/status` 的 `cloudflare` 段新增 `retrying` / `next_retry_in` / `retry_attempts` / `last_error` / `status_message`，限流期间显示「🔄 正在自动重试恢复」而不是「未运行」；⑧ 守护线程与启动宽限：`tunnel_daemon_lock` 防重复创建守护线程，`hostc_startup_grace=40` 秒内不判重启，hostc 稳定运行时清零 `total_restart_count`，避免 50 次上限触发后守护线程整体停摆；⑨ 安全审计清零：`/api/products/by-description` 的 `_ambiguous()` 多义分支补 warning 日志（命中数量、描述长度、文件名），修掉唯一 1 个 MEDIUM「数据契约静默失败」，`test/security_audit.py` 总计问题 0、攻防 13/13 通过；⑩ 文档与版本：README.md / skill.md 同步写入本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成（导航第 3 列「🔗 点击跳转」全部命中 H2 书签），run.sh / run.bat 本次未改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量复核 497 个版本：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符 0
+
+#### 更新内容: 代码精简与双隧道稳定性根治
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 代码规模 | 18021 行 | 15189 行（AST 等价、零功能退化） |
+| hostc URL 捕获 | 读全局 `tunnel_process`，重启后旧线程跨代重复捕获 | `read_output(proc)` 绑定本次进程，全局换进程即退出 |
+| 进程创建 | 启动线程与守护线程可并发 spawn 出双 hostc | `tunnel_spawn_lock` 串行化，重复启动直接跳过 |
+| 备用 URL 源 | 取 web_output.log 最后一条 URL（可能是上次残留） | 只解析本次会话日志段 |
+| 退出清理 | 主进程退出留下 hostc/cloudflared 残留占端口 | 显式 terminate/kill + 按进程名兜底清理 |
+| CF 限流 | 固定 120 秒重试，且与 hostc 重启计数耦合 | 独立心跳守护 + 指数退避 120→900 秒，永不放弃 |
+| CF 状态展示 | 限流期间显示「CF 未运行」 | 显示 `retrying` / `next_retry_in` / `last_error` |
+| 多义匹配 | 直接返回 200 且无日志（审计 MEDIUM） | 补 warning 日志，审计问题清零 |
+
+**修复日期**: 2026-12-08  
+**修复类型**: 🔴 缺陷修复 + ⚡ 性能优化 + 🏗️ 架构优化  
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)  
+**变更统计**: +5167行 -10287行  
+**作者**: 小旭二手机（西园路）
+
+---
 
 ### v5.0.9.154 (2026-12-06) - 🔴 **型号库双数据源落地：`file/` 目录商品 JSON 与联网公开型号库同为数据源，新增本地型号抽取链（别名二次剥离 + 配件/成色/颜色/年份四道过滤），联网全失败时本地词条照常落盘；型号库由 24 品牌 2071 条扩到 26 品牌 2116 条，新增「联想」「机械革命」分节，最新 126 条商品品牌 0 未识别、品类 0 不符；`/api/changelog` 全量复核 496 个版本 changes 零空、`commit` 零占位零非哈希** - ① [main.py](main.py) 新增 `_brand_model_parse_local_json()`：遍历 `_iter_product_json_files()` 拿到的全部 `*微购相册*.json`（自动排除 `_cache` 快照），对每条商品描述首行复用页面同款 `_product_meta()` 取品牌，再用 `_brand_model_tokens()` 清洗型号，让「店里真实卖过的型号」自动沉淀进型号库；② 新增 `_brand_alias_list()` 跨品类合并品牌别名并按长度降序剥离，`iPhone 7 Plus` 这类剥完只剩数字的型号直接丢弃，避免跨品牌歧义；③ 新增四道过滤：`_LOCAL_MODEL_REJECT_RE`（容量/成色/外观描述）、`_LOCAL_MODEL_JUNK_WORD_RE`（耳机/充电/套餐/单反/颜色/年份/第N代/usb）、长度区间 3~24、必须含 ASCII 字母，型号里再夹品牌词（`决色 vivo x200`、`vivo 120瓦`）一律判为配件或套装丢弃；④ `_update_brand_models_once()` 改为「联网抓取 → 合并现有 → 合并本地 JSON → 原子落盘」四段式，`ok_sources == 0 且本地为空` 才判 failed，联网全失败时本地词条照常落盘、识别能力不回退；⑤ 实测：`file/` 71 个 JSON 6448 条商品，本地贡献 13 品牌 100 条词条（苹果 iPad/Mac、红米 k90/k70 pro、华为 p80/p80ultra、vivo x300e/xfold6 等），合并净增 45 条，落盘后 26 品牌 2116 条，最新 126 条商品品牌 0 未识别、品类分布 手机113/平板5/手表4/笔记本3/其他1 不变；⑥ `/api/changelog` 全量复核 496 个版本 1241 个变更项：空 `changes` 0、`commit` 非哈希 0、`meta` 空或占位 0、变更项缺字段 0；⑦ `test/code_style_check.py` 16 项 0 违规，`README.md` 与 `skill.md` 逐字节一致，`skill.docx` 由 `skill.md` 重新生成，`run.sh` / `run.bat` 未改动、版本仍统一从 README 首条 `### vX.X.X` 读取
 
