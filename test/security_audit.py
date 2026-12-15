@@ -476,7 +476,7 @@ class SecurityAuditor:
                 return True
             return False
 
-        def _has_json_validation(idx: int) -> bool:
+        def _has_json_validation(lines, idx: int) -> bool:
             """上下文判定：request.json() 后续是否已有类型校验/异常捕获/长度限制"""
             window = lines[idx:idx + 18]
             joined = '\n'.join(window)
@@ -511,7 +511,7 @@ class SecurityAuditor:
                         if re.search(pattern, line, re.IGNORECASE):
                             if desc == '生产环境print调试残留' and is_business_print(line):
                                 continue
-                            if desc == 'JSON输入未验证' and _has_json_validation(line_num - 1):
+                            if desc == 'JSON输入未验证' and _has_json_validation(lines, line_num - 1):
                                 continue
                             self._add_issue(SecurityIssue(
                                 severity=severity,
