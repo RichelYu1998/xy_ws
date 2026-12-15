@@ -1548,20 +1548,22 @@ def _shape_media_list(values):
     """单条时与云端一致输出字符串，多条输出列表"""
     return values[0] if len(values) == 1 else values
 
-def _product_local_json_payload(product: dict, media_urls=None, source_urls=None, local_paths=None) -> dict:
+def _product_local_json_payload(product: dict, media_urls=None, source_urls=None, local_paths=None,
+                                about: Optional[dict] = None) -> dict:
     """按云端商品条目格式生成本地JSON
 
     图片：base64 加密版，内容是本地局域网地址（与云端字段格式一致，可直接解码）
     图片解码：base64 解密版，明文本地局域网地址，免解码直接可读
     图片源地址：不加密的 base64 源地址，内容是原始远程地址，本地打不开时可回源
     本地路径：下载目录内的相对路径，不联网也能直接找到文件
+    关于本机：OCR 从商品图/视频关键帧里读到的真实机型信息，没有识别结果时不写该字段
     """
     if media_urls is None: media = decode_base64_images(product.get('图片') or [])
     else: media = list(media_urls)
     media = [_normalize_local_media_url(u) for u in media]; total = len(media)
     sources = [str(u or '') for u in list(source_urls or [])]; paths = [str(p or '') for p in list(local_paths or [])]
     sources = (sources + [''] * total)[:total]; paths = (paths + [''] * total)[:total]
-    return {
+    payload = {
         '商品描述': str(_product_desc(product) or ''),
         '售价': str(product.get('售价') or ''),
         '拿货价': str(product.get('拿货价') or ''),
@@ -1575,15 +1577,17 @@ def _product_local_json_payload(product: dict, media_urls=None, source_urls=None
         '入库时间': str(product.get('入库时间') or ''),
         '入库时间戳': str(product.get('入库时间戳') or ''),
     }
+    if isinstance(about, dict) and about: payload['关于本机'] = dict(about)
+    return payload
 
 def _write_product_local_json(product: dict, folder: str, media_urls=None,
-                              source_urls=None, local_paths=None) -> Tuple[str, str]:
+                              source_urls=None, local_paths=None, about: Optional[dict] = None) -> Tuple[str, str]:
     """把商品写入本地JSON（与云端格式一致，图片/视频为局域网地址），返回 (路径, 错误信息)"""
     if not folder: return '', '保存目录无效'
     path = os.path.join(folder, _PRODUCT_LOCAL_JSON_NAME)
     try:
         if not FileManager.write_json(path, _product_local_json_payload(product, media_urls, source_urls,
-                local_paths) ):
+                local_paths, about) ):
             return '', '写入JSON失败'
     except Exception as e:  # [HANDLED]
         return '', f'写入JSON失败：{type(e).__name__}'
@@ -1634,7 +1638,7 @@ def _reorder_product_with_media(target: dict, media_fields: dict) -> None:
             if extra in media_fields: ordered[extra] = media_fields[extra]
     target.clear(); target.update(ordered)
 
-def _update_source_product_images(product_id: str, media_fields: dict) -> str:
+def _update_source_product_images(product_id: str, media_fields: dict, about: Optional[dict] = None) -> str:
     """把源商品JSON中该商品的图片字段替换为局域网媒体地址（加密版+解密版+源地址+本地路径），返回错误信息"""
     path = _latest_product_json_path()
     if not path: return '没有找到JSON文件'
@@ -1648,18 +1652,24 @@ def _update_source_product_images(product_id: str, media_fields: dict) -> str:
         target = _find_product_by_id(products, product_id)
         if target is None: return '未找到该商品'
         _reorder_product_with_media(target, media_fields)
+        if isinstance(about, dict) and about: target['关于本机'] = dict(about)
         try:
             FileManager.write_json(path, data)
         except Exception as e:  # [HANDLED]
             return f'写入失败：{type(e).__name__}'
     return ''
 
-def _product_media_urls(product_id: str) -> Tuple[List[str], str, str, str]:
-    """按商品ID取出图片/视频URL列表，返回 (URL列表, 命名来源, 序列号, 错误信息)"""
+def _product_media_urls(product_id: str) -> Tuple[List[str], str, str, dict, str]:
+    """按商品ID取出图片/视频URL列表，返回 (URL列表, 命名来源, 序列号, 关于本机, 错误信息)
+
+    关于本机优先用商品 JSON 里已写回的识别结果（最快）；没有时才去本地商品信息.json 兜底。
+    """
     target, err = _product_record(product_id)
-    if err: return [], '', '', err
+    if err: return [], '', '', {}, err
     serial = str(target.get('货号') or target.get('stock_number') or '').strip()
-    return _media_urls_of(target), _product_name_source(target), serial, ''
+    about = target.get('关于本机') if isinstance(target.get('关于本机'), dict) else {}
+    if not str(about.get('型号') or '').strip(): about = _product_about_from_json(product_id, target)
+    return _media_urls_of(target), _product_name_source(target), serial, about, ''
 
 # ─── 媒体保存目录与商品文件夹命名 ──────────────────────────
 # 保存目录写在 config/download_dir.txt（一行一条，# 注释，支持 ~ 展开），
@@ -1900,12 +1910,20 @@ _CATEGORY_SPEC_MARKERS = ('成色', '国行', '港版', '美版', '日版', '外
 _FOLDER_NAMING_SECTIONS = {'颜色': 'color', '规格': 'spec', '手机品牌': 'phone', '非手机': 'non_phone', '笔记本': 'laptop',
         '平板': 'tablet', '手表': 'watch', '其他': 'smart', '智能设备': 'smart', }
 
-_FOLDER_CAPACITY_RE = (r'\d+\s*\+\s*\d+(?:\.\d+)?\s*(?:GB|G|TB|T)?' r'|\d+(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])' r'|(?:32|64|128|256|512|1024|2048)(?!\d)' )
+# 容量写法：优先「6+128G」这种内存组合，其次带单位的独立容量，最后裸容量数字。
+# 带 G 的独立容量要求至少两位数字：`5G` / `4G` 是通信频段而不是容量，
+# 「红米15R 5G 6+128G」若把 5G 当容量，型号会被截成「红米15R」、内存变成 5。
+_FOLDER_CAPACITY_RE = (r'\d+\s*\+\s*\d+(?:\.\d+)?\s*(?:GB|G|TB|T)?' r'|\d{2,}(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])' r'|(?:32|64|128|256|512|1024|2048)(?!\d)' )
 
 _FOLDER_BATTERY_RE = (r'(?:电池\s*(?:容量|健康|效率)?|健康)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%?' )
 
 # 处理器型号（如 i5-1155G7 / i7-12700H），出现即视为型号结束，避免把 CPU 写进文件夹名
 _FOLDER_CPU_RE = r'(?<![A-Za-z])i[3579](?![A-Za-z0-9])'; _FOLDER_TRIM_CHARS = ' ,，、-/·:：;；\u3000'
+
+# 型号后缀直接粘在数字上的写法（18promax / 17pro / 16plus）：手机关键词按左边界校验时
+# 会因为左边紧挨着数字而漏判（promax 前面是 8），这里单独兜住，避免整机被归到「其他」。
+# 放在笔记本/平板/手表/其他关键词判定之后使用，ThinkPad、iPad Pro 等不会走到这里。
+_PHONE_MODEL_SUFFIX_RE = re.compile(r'\d\s*(?:promax|pro|plus)(?![a-z])', re.IGNORECASE)
 
 # 无品牌词的裸型号（如「13 128 白色 电池效率75%」）兜底规则由
 # config/brand_rules.txt 的 [裸型号兜底] 一节提供（正则|品牌），带电池信息时按手机处理
@@ -2544,7 +2562,7 @@ def _product_folder_relpath(name_source: str, category: str = '', brand: str = '
                             serial: str = '') -> str:
     """生成相对保存路径：品类/品牌/商品文件夹名，如 手机/华为/华为Nova 12活力版 电池97%(12345)"""
     text = str(name_source or '').strip()
-    if not category: category = _product_category(text)
+    if not category: category = _resolve_product_category(text)
     if not brand: brand = _product_brand(text, category) or _PRODUCT_BRAND_UNKNOWN
     folder = _product_folder_name(text, category, serial)
     return '/'.join((_safe_folder_name(category), _safe_folder_name(brand), folder))
@@ -2618,11 +2636,13 @@ def _folder_model(text: str, rules: dict) -> str:
     model = re.sub(r'\s+', ' ', model).strip(_FOLDER_TRIM_CHARS); return model or normalized.strip(_FOLDER_TRIM_CHARS)
 
 def _pretty_model(model: str) -> str:
-    """把粘连的苹果型号写规范：17promax → 17 Pro Max，14pro → 14 Pro，XSMax → XS Max"""
+    """把粘连的苹果型号写规范：17promax → 17 Pro Max，14pro → 14 Pro，16plus → 16 Plus，XSMax → XS Max"""
     result = re.sub(r'(\d{1,2})\s*(?:promax|pro\s*max)(?![a-z])',
                     lambda m: f'{m.group(1)} Pro Max', model, flags=re.IGNORECASE)
     result = re.sub(r'(\d{1,2})\s*pro(?![a-z])',
                     lambda m: f'{m.group(1)} Pro', result, flags=re.IGNORECASE)
+    result = re.sub(r'(\d{1,2})\s*plus(?![a-z])',
+                    lambda m: f'{m.group(1)} Plus', result, flags=re.IGNORECASE)
     result = re.sub(r'xs\s*max', 'XS Max', result, flags=re.IGNORECASE); return result
 
 def _folder_battery_label(text: str) -> str:
@@ -2700,7 +2720,8 @@ def _product_category(text: str, rules: Optional[dict] = None, model: str = '') 
     判定顺序：手表 → 平板 → 笔记本 → 其他 → 手机（先具体后笼统，
     避免「联想拯救者平板」被判成笔记本、「iPhone 原装手机壳」被判成手机）；
     其他类关键词只在作为主商品名时生效，成色备注里的配件词不改变品类；
-    容量与电池同时出现按手机处理（覆盖品牌写错或未写品牌的情况）。
+    容量与电池同时出现按手机处理（覆盖品牌写错或未写品牌的情况）；
+    型号后缀粘在数字上（18promax / 17pro）同样按手机处理。
     """
     source = str(text or ''); lower = source.lower(); rules = rules or _folder_rules()
     if any(kw in lower for kw in _brand_rule_config()['strong_phone']): return _PRODUCT_CATEGORY_PHONE
@@ -2708,6 +2729,7 @@ def _product_category(text: str, rules: Optional[dict] = None, model: str = '') 
         if key == 'smart': continue
         if any(_category_keyword_pos(kw, lower) >= 0 for kw in rules.get(key, ())): return _CATEGORY_KEY_TO_NAME[key]
     if _category_is_smart(source, lower, rules): return _PRODUCT_CATEGORY_SMART
+    if re.search(_PHONE_MODEL_SUFFIX_RE, lower): return _PRODUCT_CATEGORY_PHONE
     if re.search(_FOLDER_CAPACITY_RE, source, re.IGNORECASE) \
             and re.search(_FOLDER_BATTERY_RE, source):
         return _PRODUCT_CATEGORY_PHONE
@@ -2746,6 +2768,22 @@ def _brand_category_hint(text: str) -> str:
 
 _PRODUCT_META_CACHE = {'sig': None, 'items': {}}; _PRODUCT_META_CACHE_MAX = 4096
 
+def _resolve_product_category(text: str, rules: Optional[dict] = None, model: str = '') -> str:
+    """统一的品类判定入口：_product_category + 品牌/型号兜底
+
+    商品详情页、保存目录、媒体清单三处必须用同一套判定，否则会出现
+    「详情显示手机、保存目录却落在其他」这种自相矛盾的结果：
+    描述里没写品类关键词时（如 `18promax256g红色` 没有电池百分比），
+    再按品牌别名/型号词条把手机型号认回来。
+    """
+    source = str(text or ''); rules = rules or _folder_rules()
+    if not model: model = _pretty_model(_folder_model(source, rules))
+    category = _product_category(source, rules, model)
+    if category == _PRODUCT_CATEGORY_SMART \
+            and not _category_is_smart(source, source.lower(), rules):
+        category = _brand_category_hint(source) or category
+    return category
+
 def _product_meta(desc: str) -> dict:
     """按商品描述生成品类/品牌/搜索标注：先查缓存，未命中算完写回
 
@@ -2758,10 +2796,7 @@ def _product_meta(desc: str) -> dict:
         cache['sig'] = sig; cache['items'].clear()
     items = cache['items']; hit = items.get(text)
     if hit is not None: return hit
-    category = _product_category(text, rules, _pretty_model(_folder_model(text, rules)))
-    if category == _PRODUCT_CATEGORY_SMART \
-            and not _category_is_smart(text, text.lower(), rules):
-        category = _brand_category_hint(text) or category
+    category = _resolve_product_category(text, rules)
     brand = _product_brand(text, category) or _PRODUCT_BRAND_UNKNOWN
     meta = {'_category': category, '_brand': brand, '_brand_alias': _brand_search_text(brand, category),
             '_search_desc': _search_forms_text(text), }
@@ -2776,7 +2811,7 @@ def _product_folder_name(name_source: str, category: Optional[str] = None, seria
     同一型号不同颜色/不同电池/不同机器因此天然不撞名，也便于人工按货号核对。
     """
     text = str(name_source or '').strip(); rules = _folder_rules(); model = _pretty_model(_folder_model(text, rules))
-    if category is None: category = _product_category(text, rules, model)
+    if category is None: category = _resolve_product_category(text, rules, model)
     if category == _PRODUCT_CATEGORY_PHONE:
         color = _folder_color_label(text, rules)
         if color: model = f'{model} {color}'.strip()
@@ -2811,10 +2846,39 @@ def _resolve_product_folder(base_dir: str, folder_name: str, product_id: str) ->
     tail = f'{base_name}-{str(product_id)[-6:]}'
     return os.path.join(base_dir, rel_dir, tail) if rel_dir else os.path.join(base_dir, tail)
 
+def _find_product_folder_by_id(base_dir: str, product_id: str, depth: int = 3) -> str:
+    """按 .product_id 标记找回该商品已保存的目录（命名规则升级后用于迁移旧目录，避免出现两份）"""
+    pid = str(product_id or '').strip()
+    if not pid or not base_dir or not os.path.isdir(base_dir): return ''
+    stack = [(base_dir, 0)]
+    while stack:
+        path, level = stack.pop()
+        try:
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if not entry.is_dir(follow_symlinks=False): continue
+                    if _product_folder_marker(entry.path) == pid: return entry.path
+                    if level + 1 < depth: stack.append((entry.path, level + 1))
+        except OSError as exc:  # [HANDLED]
+            _swallow_exc('扫描商品目录', exc)
+    return ''
+
 def _prepare_product_folder(product_id: str, name_source: str, serial: str = '') -> Tuple[str, str]:
-    """创建并返回商品保存目录（品类/品牌/文件夹名），返回 (目录, 错误信息)"""
-    folder = _resolve_product_folder(_get_download_dir(), _product_folder_relpath(name_source, serial=serial),
-            product_id )
+    """创建并返回商品保存目录（品类/品牌/文件夹名），返回 (目录, 错误信息)
+
+    该商品以前按旧命名规则存过目录时，先把旧目录迁到新名称，避免同名商品出现两个目录。
+    """
+    base = _get_download_dir()
+    folder = _resolve_product_folder(base, _product_folder_relpath(name_source, serial=serial), product_id)
+    existing = _find_product_folder_by_id(base, product_id)
+    if existing and os.path.abspath(existing) != os.path.abspath(folder) and not os.path.exists(folder):
+        try:
+            os.makedirs(os.path.dirname(folder), exist_ok=True); shutil.move(existing, folder)
+            log_print(f'[media] 旧目录已按新命名迁移：{os.path.basename(existing)} → {os.path.basename(folder)}')
+        except Exception as e:  # [HANDLED]
+            safe_log(_album_logger, 'warning', '[media] 旧目录迁移失败 dir={d} err={e}', d=existing,
+                     e=type(e).__name__)
+            folder = existing
     try:
         os.makedirs(folder, exist_ok=True); marker = os.path.join(folder, _PRODUCT_FOLDER_MARKER)
         if not os.path.isfile(marker):
@@ -2822,6 +2886,342 @@ def _prepare_product_folder(product_id: str, name_source: str, serial: str = '')
     except Exception as e:  # [HANDLED]
         return '', f'无法创建保存目录：{type(e).__name__}'
     return folder, ''
+
+# ─── 本地离线OCR：读「关于本机」补齐真实机型 ──────────────────────────
+# 商品媒体里通常有一张「关于本机 / 关于手机」截图，含真实机型与容量。媒体下载到本地
+# 目录后，用 macOS Vision 框架对这些本地文件跑一次离线OCR（视频先抽关键帧再识别；
+# tools/vision_ocr.swift 首次使用时编译并缓存到 temp/，不联网、不装第三方模型），
+# 识别到的机型写回商品JSON，并把型号词条补进 config/brands_models.txt。
+_OCR_TOOL_SOURCE = os.path.join(PROJECT_DIR, 'tools', 'vision_ocr.swift')
+_OCR_TOOL_BIN = os.path.join(PROJECT_DIR, 'temp', 'vision_ocr')
+_OCR_IMAGE_SUFFIXES = ('.jpg', '.jpeg', '.png', '.webp', '.heic', '.bmp', '.tif', '.tiff')
+_OCR_MAX_IMAGES = 4; _OCR_VIDEO_FRAMES = 6; _OCR_TIMEOUT = float(os.environ.get('OCR_TIMEOUT', '45'))
+# 视频抽帧后按这些标题判断哪一帧是「关于本机」页面
+_OCR_ABOUT_TITLE_WORDS = ('关于本机', '关于手机', '设备信息', '系统信息')
+_OCR_COMPILE_TIMEOUT = float(os.environ.get('OCR_COMPILE_TIMEOUT', '120'))
+_OCR_ENABLED = os.environ.get('OCR_ENABLED', '1').strip() != '0'
+_OCR_LOCK = threading.Lock(); _OCR_TOOL_STATE = {'ready': False, 'warned': False}
+# 「关于本机」字段标签：iOS 与各安卓ROM叫法不同，按顺序取第一个命中的
+_OCR_MODEL_LABELS = ('型号名称', '设备名称', '手机型号', '产品型号', '设备型号', '型号', '机型', '名称')
+_OCR_CAPACITY_LABELS = ('总容量', '机身存储', '存储空间', '存储')
+_OCR_RAM_LABELS = ('运行内存', '内存', 'ram')
+# 容量/内存只认带单位的数值：`电池容量 100%` 的百分比不能被当成机身存储
+_OCR_SIZE_RE = re.compile(r'\d+(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])', re.IGNORECASE)
+# 取下一行作字段值时，遇到这些标签词说明拿到的是另一个字段名而不是值
+_OCR_LABEL_WORDS = ('型号', '序列号', 'imei', 'meid', 'mac', '版本', '软件', '系统', '内核', '处理器',
+                    '基带', '运营商', '内存', '存储', '容量', '电池', '屏幕', '分辨率', '像素', '网络')
+# 型号主体里出现这些词说明读到的是成色描述或容量字段，不是真实机型，直接丢弃
+_OCR_MODEL_REJECT_RE = re.compile(r'\+|%|电池|成色|边框|屏幕|国行|港版|美版|日版|有锁|无锁|保修|磕碰|'
+        r'划痕|掉漆|激活|拆修|全套|原装|序列号|imei|内存|容量|存储', re.IGNORECASE)
+
+def _ocr_warn_once(message: str) -> None:
+    """OCR 不可用只提醒一次，避免每个商品都刷日志"""
+    if _OCR_TOOL_STATE['warned']: return
+    _OCR_TOOL_STATE['warned'] = True; log_print(f'[ocr] 本地OCR不可用：{message}')
+
+def _ocr_tool_binary() -> str:
+    """取 OCR 可执行文件：首次使用或源码更新时编译一次并缓存，失败返回空串"""
+    if not _OCR_ENABLED or platform.system() != 'Darwin': return ''
+    if _OCR_TOOL_STATE['ready'] and os.path.isfile(_OCR_TOOL_BIN): return _OCR_TOOL_BIN
+    with _OCR_LOCK:
+        if not os.path.isfile(_OCR_TOOL_SOURCE):
+            _ocr_warn_once(f'缺少源码 {_OCR_TOOL_SOURCE}'); return ''
+        try:
+            stale = (not os.path.isfile(_OCR_TOOL_BIN)
+                     or os.path.getmtime(_OCR_TOOL_BIN) < os.path.getmtime(_OCR_TOOL_SOURCE))
+            if stale:
+                os.makedirs(os.path.dirname(_OCR_TOOL_BIN), exist_ok=True)
+                proc = subprocess.run(['swiftc', '-O', _OCR_TOOL_SOURCE, '-o', _OCR_TOOL_BIN],
+                                      capture_output=True, timeout=_OCR_COMPILE_TIMEOUT)
+                if proc.returncode != 0:
+                    _ocr_warn_once(f'编译失败 {proc.stderr.decode("utf-8", "ignore")[:200]}'); return ''
+        except Exception as e:  # [HANDLED]
+            _ocr_warn_once(f'编译异常 {type(e).__name__}: {e}'); return ''
+        _OCR_TOOL_STATE['ready'] = True; return _OCR_TOOL_BIN
+
+def _ocr_lines(path: str, video: bool = False) -> List[str]:
+    """对单张图片/单个视频跑一次离线OCR，返回识别文本行（任何失败都返回空列表）"""
+    binary = _ocr_tool_binary()
+    if not binary or not path or not os.path.isfile(path): return []
+    args = [binary, '--video', path, '--frames', str(_OCR_VIDEO_FRAMES)] if video else [binary, '--image', path]
+    try:
+        proc = subprocess.run(args, capture_output=True, timeout=_OCR_TIMEOUT)
+    except Exception as e:  # [HANDLED]
+        _ocr_warn_once(f'执行异常 {type(e).__name__}: {e}'); return []
+    if proc.returncode != 0: return []
+    try:
+        payload = json.loads(proc.stdout.decode('utf-8', 'ignore') or '{}')
+    except Exception as e:  # [HANDLED]
+        _swallow_exc('解析OCR输出', e); return []
+    if not isinstance(payload, dict) or not payload.get('ok'): return []
+    if not video: return [str(x).strip() for x in (payload.get('lines') or []) if str(x).strip()]
+    frames = [[str(x).strip() for x in ((frame or {}).get('lines') or []) if str(x).strip()]
+              for frame in payload.get('frames') or []]
+    # 视频抽多帧后优先用「关于本机/关于手机」那一帧的文本，避免别的帧的行混进来把字段值带偏
+    for rows in frames:
+        if any(word in row for row in rows for word in _OCR_ABOUT_TITLE_WORDS): return rows
+    return [row for rows in frames for row in rows]
+
+def _ocr_field(lines: List[str], labels: Tuple[str, ...]) -> str:
+    """按标签取字段值：支持「标签:值」同行，也支持标签与值分行的截图排版
+
+    定位时忽略空格（截图里标签常被字间距拆开），取值仍用原始行，
+    避免把 `Redmi 15R 5G` 这种带空格的真实机型压成 `Redmi15R5G`。
+    分行的截图里值可能在标签下方（左对齐列表）也可能在上方（右对齐两栏），
+    因此先往下找两行、再往上找两行，遇到另一个字段名就跳过。
+    """
+    rows = [re.sub(r'\s{2,}', ' ', str(x or '')).strip() for x in lines or []]
+    for label in labels:
+        for index, row in enumerate(rows):
+            chars, mapping = [], []
+            for pos, ch in enumerate(row):
+                if ch in ' \u3000\t': continue
+                chars.append(ch); mapping.append(pos)
+            compact = ''.join(chars).lower(); hit = compact.find(label)
+            if hit < 0: continue
+            end = hit + len(label)
+            rest = row[mapping[end]:] if end < len(mapping) else ''
+            rest = rest.lstrip(' :：\t').strip()
+            if rest: return rest
+            near = rows[index + 1:index + 3] + rows[max(0, index - 2):index][::-1]
+            for nxt in near:
+                value = nxt.strip(' ,，、:：')
+                if value and not any(word in value.lower() for word in _OCR_LABEL_WORDS): return value
+    return ''
+
+def _ocr_value(lines: List[str], labels: Tuple[str, ...]) -> str:
+    """取字段值并校验里面确实有数字（型号/容量/内存都不会是纯文字）"""
+    value = _ocr_field(lines, labels)
+    return value if value and re.search(r'\d', value) else ''
+
+def _ocr_size_near(lines: List[str], labels: Tuple[str, ...], backward: bool = False) -> str:
+    """在标签附近找带单位的容量值：同行右侧优先，再看相邻行（截图里值可能在标签上方）
+
+    值所在行必须是「纯数值」行：`Redmi 15R 5G` 这类机型行里的 5G 是通信频段，
+    匹配完还剩字母数字就丢弃，避免把 5G 当成运行内存。
+    """
+    rows = [re.sub(r'\s{2,}', ' ', str(x or '')).strip() for x in lines or []]
+    for label in labels:
+        for index, row in enumerate(rows):
+            mapping = [pos for pos, ch in enumerate(row) if ch not in ' \u3000\t']
+            compact = row.replace(' ', '').lower(); hit = compact.find(label)
+            if hit < 0: continue
+            tail = row[mapping[hit + len(label)]:] if hit + len(label) < len(mapping) else ''
+            prevs, nexts = rows[max(0, index - 1):index][::-1], rows[index + 1:index + 2]
+            near = [tail] + (prevs + nexts if backward else nexts + prevs)
+            for cand in near:
+                if any(word in cand.lower() for word in _OCR_LABEL_WORDS): continue
+                match = _OCR_SIZE_RE.search(cand)
+                if not match: continue
+                leftover = (cand[:match.start()] + cand[match.end():]).strip(' :：,%')
+                if re.search(r'[A-Za-z0-9]', leftover): continue
+                return match.group(0)
+    return ''
+
+def _ocr_memory_label(lines: List[str]) -> str:
+    """把关于本机里的容量与运行内存拼成「6+128」写法，与商品描述口径保持一致"""
+    text = ' '.join(str(x or '') for x in lines or [])
+    combo = re.search(r'\d+\s*(?:GB|G)?\s*\+\s*\d+\s*(?:GB|G)?', text, re.IGNORECASE)
+    if combo: return _ef_memory_label(combo.group(0))
+    capacity = _ocr_size_near(lines, _OCR_CAPACITY_LABELS)
+    ram = _ocr_size_near(lines, _OCR_RAM_LABELS, backward=True)
+    cap = _ef_memory_label(capacity) if capacity else ''; mem = _ef_memory_label(ram) if ram else ''
+    if cap and mem and cap != mem: return f'{mem}+{cap}'
+    return cap or mem
+
+def _ocr_split_brand(text: str) -> Tuple[str, str]:
+    """把OCR读到的机型拆成（中文品牌, 型号主体）：Redmi 15R 5G → 红米 + 15R 5G"""
+    source = re.sub(r'\s{2,}', ' ', str(text or '')).strip(); lower = source.lower()
+    if not source: return '', ''
+    for key in ('phone', 'other', 'tablet', 'watch', 'laptop'):
+        for entry in _brand_rules().get(key, ()):
+            name = entry[0]; alias_list = [str(x).lower() for x in (entry[1] if len(entry) > 1 else ()) if x]
+            for alias in sorted(set(alias_list + [str(name).lower()]), key=len, reverse=True):
+                pos = lower.find(alias)
+                if pos < 0: continue
+                body = (source[:pos] + source[pos + len(alias):]).strip()
+                body = re.sub(r'\s{2,}', ' ', body).strip(_FOLDER_TRIM_CHARS)
+                if body: return name, body
+    return '', source
+
+def _ocr_about_from_lines(lines: List[str], source: str = '', hint_brand: str = '') -> dict:
+    """从OCR文本里认出关于本机：品牌必须来自品牌表、型号主体含数字且不像成色描述"""
+    model_raw = _ocr_field(lines, _OCR_MODEL_LABELS)
+    if not model_raw: return {}
+    brand, body = _ocr_split_brand(model_raw)
+    if not brand:
+        # OCR文本里没有品牌别名时才借用商品描述的品牌，并要求该型号在型号库里确实存在，
+        # 否则宁可放弃，也不编造一个「红米M2102K1AC」式的假机型
+        brand = str(hint_brand or '').strip(); body = _normalize_text(model_raw)
+        if not brand or not _brand_token_known(brand, body): return {}
+    if not brand or not body or not re.search(r'\d', body): return {}
+    body = _pretty_model(body)
+    if _OCR_MODEL_REJECT_RE.search(body) or len(body) > _LOCAL_MODEL_MAX_LEN: return {}
+    about = {'品牌': brand, '型号': f'{brand}{body}', '内存': _ocr_memory_label(lines), '来源': str(source or '')}
+    capacity = _ocr_size_near(lines, _OCR_CAPACITY_LABELS)
+    if capacity: about['容量'] = capacity
+    battery = _folder_battery_label(' '.join(str(x or '') for x in lines or []))
+    if battery: about['电池'] = battery[2:] if battery.startswith('电池') else battery
+    if not about['内存']: about.pop('内存')
+    return about
+
+def _brand_token_known(brand: str, body: str) -> bool:
+    """型号库里该品牌是否已有这个型号词条（用于校验只有型号代码、没有品牌名的OCR结果）"""
+    brand = str(brand or '').strip(); compact = re.sub(r'\s+', '', str(body or '')).lower()
+    if not brand or not compact: return False
+    for token in _brand_model_rules().get('phone', {}).get(brand, ()) or ():
+        token_compact = str(token or '').replace(' ', '').lower()
+        if len(token_compact) >= 3 and token_compact in compact: return True
+    return False
+
+def _ocr_model_token(about: dict) -> str:
+    """型号库词条口径：只留型号主体（去掉中文品牌前缀），如 红米15R 5G → 15r 5g"""
+    model = str((about or {}).get('型号') or '').strip(); brand = str((about or {}).get('品牌') or '').strip()
+    if brand and model.startswith(brand): model = model[len(brand):]
+    model = _pretty_model(re.sub(r'\s{2,}', ' ', model)).strip()
+    return model.lower()
+
+def _backfill_brand_model(brand: str, token: str) -> bool:
+    """把OCR读到的真实型号补进 config/brands_models.txt（同品牌行首插入），已存在则不动"""
+    brand = str(brand or '').strip(); token = re.sub(r'\s{2,}', ' ', str(token or '')).strip()
+    if not brand or len(token) < 3 or not re.search(r'[0-9]', token): return False
+    path = _brand_models_config_file()
+    if not os.path.isfile(path): return False
+    try:
+        with open(path, 'r', encoding='utf-8') as f: lines = f.read().splitlines()
+    except Exception as e:  # [HANDLED]
+        _swallow_exc('读取型号库', e); return False
+    section = ''; insert_at = -1; changed = False
+    for index, raw in enumerate(lines):
+        line = raw.split('#', 1)[0].strip()
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1].strip()
+            if section == '手机' and insert_at < 0: insert_at = index + 1
+            continue
+        if section != '手机': continue
+        name, _, tokens = line.partition('|')
+        if name.strip() != brand: continue
+        existing = [x.strip() for x in tokens.split(',') if x.strip()]
+        if token in existing: return False
+        lines[index] = f'{brand}|' + ','.join([token] + existing); changed = True; break
+    if not changed:
+        if insert_at < 0: return False
+        lines.insert(insert_at, f'{brand}|{token}')
+    try:
+        tmp_path = path + '.tmp'
+        with open(tmp_path, 'w', encoding='utf-8') as f: f.write('\n'.join(lines) + '\n')
+        os.replace(tmp_path, path)
+    except Exception as e:  # [HANDLED]
+        _swallow_exc('写入型号库', e); return False
+    _invalidate_brand_caches(); log_print(f'[ocr] 型号库新增词条：{brand} → {token}'); return True
+
+def _read_local_product_json(folder: str) -> dict:
+    """读本地商品目录里的商品信息.json（目录不存在或文件损坏时返回空字典）"""
+    if not folder or not os.path.isdir(folder): return {}
+    path = os.path.join(folder, _PRODUCT_LOCAL_JSON_NAME)
+    if not os.path.isfile(path): return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as f: data = json.load(f)
+    except Exception as e:  # [HANDLED]
+        _swallow_exc('读取本地商品JSON', e); return {}
+    return data if isinstance(data, dict) else {}
+
+def _product_about_from_json(product_id: str, product: Optional[dict] = None, folder: str = '') -> dict:
+    """从 JSON 读设备配置信息：本地图片/视频不一定有，但商品信息.json 一定有
+
+    顺序：商品 JSON 里的「关于本机」（上次识别确认过的真实机型）→ 本地商品信息.json 里的
+    同名字段 → 都没有时退回商品描述里卖家写的规格（此时不带「型号」，描述型号只作命名参考，
+    不当成真实机型，避免出现「苹果18ProMax」这类不存在的型号）。
+    """
+    record = product if isinstance(product, dict) else {}
+    if not record:
+        record, err = _product_record(product_id)
+        if err: record = {}
+    folder = folder or _find_product_folder_by_id(_get_download_dir(), product_id)
+    for about in (record.get('关于本机'), _read_local_product_json(folder).get('关于本机')):
+        if isinstance(about, dict) and str(about.get('型号') or '').strip(): return dict(about)
+    parsed = _ef_parse_description(_product_desc(record) or ''); specs = {}
+    if parsed.get('内存'): specs['内存'] = parsed['内存']
+    if parsed.get('颜色'): specs['颜色'] = parsed['颜色']
+    battery = parsed.get('电池')
+    if battery not in (None, ''):
+        ratio = float(battery); specs['电池'] = f'{round(ratio * 100)}%' if ratio <= 1 else f'{ratio}%'
+    if parsed.get('名称'): specs['描述型号'] = parsed['名称']
+    return specs
+
+def _collect_ocr_targets(saved: List[dict], folder: str = '') -> List[dict]:
+    """收集待识别文件：本次下载的在前，其次目录里已存在但本次没下载的图片/视频"""
+    targets = [{'filename': str(x.get('filename') or ''), 'path': str(x.get('path') or '')}
+               for x in saved or [] if str(x.get('path') or '')]
+    if folder and os.path.isdir(folder):
+        seen = {t['filename'] for t in targets}
+        try:
+            with os.scandir(folder) as entries:
+                for entry in sorted(entries, key=lambda e: e.name):
+                    if not entry.is_file() or entry.name in seen: continue
+                    if not entry.name.lower().endswith(_OCR_IMAGE_SUFFIXES + _VIDEO_SUFFIXES): continue
+                    targets.append({'filename': entry.name, 'path': entry.path})
+        except OSError as exc:  # [HANDLED]
+            _swallow_exc('扫描待识别媒体', exc)
+    return targets
+
+def _ocr_product_about(saved: List[dict], hint_brand: str = '') -> dict:
+    """按「先图片、后视频关键帧」的顺序识别关于本机，命中即停，都没有则返回空字典"""
+    if not _OCR_ENABLED: return {}
+    images, videos = [], []
+    for entry in saved or []:
+        name = str(entry.get('filename') or '').lower()
+        if name.endswith(_OCR_IMAGE_SUFFIXES): images.append(entry)
+        elif name.endswith(_VIDEO_SUFFIXES): videos.append(entry)
+    for entry in images[:_OCR_MAX_IMAGES] + videos[:1]:
+        name = str(entry.get('filename') or '').lower(); video = name.endswith(_VIDEO_SUFFIXES)
+        about = _ocr_about_from_lines(_ocr_lines(str(entry.get('path') or ''), video=video), name, hint_brand)
+        if not about: continue
+        _backfill_brand_model(about['品牌'], _ocr_model_token(about))
+        log_print(f'[ocr] 识别到关于本机：{about.get("型号")} 内存={about.get("内存") or "未知"} 来源={name}')
+        return about
+    return {}
+
+def _resolve_product_about(product_id: str, product: Optional[dict], saved: List[dict], folder: str = '') -> dict:
+    """设备配置信息来源：JSON 优先，JSON 里没有真实机型时才用本地媒体 OCR 补
+
+    JSON 一定存在而图片/视频不一定有，所以先读 JSON；只有 JSON 给不出真实机型、
+    且目录里确实有图片/视频时才跑 OCR，OCR 失败仍返回 JSON 里能拿到的规格。
+    """
+    about = _product_about_from_json(product_id, product, folder)
+    if about.get('型号'): return about
+    hint = _product_brand(_product_name_source(product or {}))
+    ocr = _ocr_product_about(_collect_ocr_targets(saved, folder), hint)
+    if not ocr: return about
+    for key, value in about.items(): ocr.setdefault(key, value)
+    return ocr
+
+def _about_name_source(desc: str, about: dict) -> str:
+    """描述里没有可用型号时，用OCR读到的真实型号顶替型号段（已有型号则原样不动）"""
+    source = str(desc or '').strip(); model = str((about or {}).get('型号') or '').strip()
+    if not source or not model: return source
+    head = _pretty_model(_folder_model(source, _folder_rules()))
+    prefix = bool(head) and head != source and source.startswith(head)
+    # 描述整段都被当成型号（没有可切的规格词）时，只有不含成色/容量描述才认它是真型号
+    if head and re.search(r'[0-9]', head) and (prefix or not _OCR_MODEL_REJECT_RE.search(head)):
+        return source
+    rest = source[len(head):].lstrip(_FOLDER_TRIM_CHARS) if prefix else source
+    rest = re.sub(r'\s{2,}', ' ', rest).strip(_FOLDER_TRIM_CHARS)
+    return f'{model} {rest}'.strip() if rest else model
+
+def _rename_product_folder(product_id: str, folder: str, name_source: str, serial: str = '') -> str:
+    """按新命名来源把商品目录改名（失败保留原目录），返回最终目录"""
+    if not folder or not os.path.isdir(folder): return folder
+    target = _resolve_product_folder(_get_download_dir(), _product_folder_relpath(name_source, serial=serial),
+            product_id )
+    if target == folder: return folder
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True); shutil.move(folder, target)
+    except Exception as e:  # [HANDLED]
+        safe_log(_album_logger, 'warning', '[ocr] 目录改名失败 dir={d} err={e}', d=folder, e=type(e).__name__)
+        return folder
+    log_print(f'[ocr] 目录已按真实机型改名：{os.path.basename(folder)} → {os.path.basename(target)}')
+    return target
 
 def _save_media_files(product_id: str, indexes: Optional[List[int]] = None):
     """下载商品媒体并保存到默认目录（同目录写商品信息JSON），返回 (成功列表, 失败列表, 保存目录, 错误信息, JSON路径)"""
@@ -2856,6 +3256,17 @@ def _save_media_files(product_id: str, indexes: Optional[List[int]] = None):
         local_url = _local_media_url(os.path.relpath(path, download_root)); local_map[idx] = local_url
         rel_map[idx] = os.path.relpath(path, download_root).replace(os.sep, '/')
         saved.append({'index': idx, 'filename': filename, 'path': path, 'bytes': len(data), 'url': local_url, })
+    about = _resolve_product_about(product_id, product, saved, folder)
+    if about:
+        name_source = _product_name_source(product); enriched = _about_name_source(name_source, about)
+        new_folder = _rename_product_folder(product_id, folder, enriched, serial) if enriched != name_source else folder
+        if new_folder != folder:
+            folder = new_folder
+            for entry in saved:
+                path = os.path.join(folder, entry['filename'])
+                rel = os.path.relpath(path, download_root).replace(os.sep, '/')
+                rel_map[entry['index']] = rel; local_map[entry['index']] = _local_media_url(rel)
+                entry['path'] = path; entry['url'] = local_map[entry['index']]
     if save_all:
         final_indexes = list(range(total)); local_urls = [local_map.get(i) or media_urls[i] for i in final_indexes]
     else:
@@ -2866,22 +3277,24 @@ def _save_media_files(product_id: str, indexes: Optional[List[int]] = None):
         remote = sources.get(str(i)) or ('' if local_rel else media_urls[i]); source_urls.append(remote)
         local_paths.append(rel_map.get(i, ''))
     if sources: _write_media_sources(folder, {k: v for k, v in sources.items() if k.isdigit() and int(k) < total})
-    json_path, json_err = _write_product_local_json(product, folder, local_urls, source_urls, local_paths)
+    json_path, json_err = _write_product_local_json(product, folder, local_urls, source_urls, local_paths, about)
     if json_err: safe_log(_album_logger, 'warning', '[media_json] 写入失败 dir={d} err={e}', d=folder, e=json_err)
     if save_all and local_map:
         payload = _product_local_json_payload(product, local_urls, source_urls, local_paths)
         media_fields = {k: payload[k] for k in _MEDIA_JSON_FIELDS if k in payload}
-        source_err = _update_source_product_images(product_id, media_fields)
+        source_err = _update_source_product_images(product_id, media_fields, about)
         if source_err: safe_log(_album_logger, 'warning', '[media_json] 源JSON更新失败 err={e}', e=source_err)
     return saved, failed, folder, '', json_path
 
 def _product_media_list_payload(product_id: str):
     """返回 (媒体URL, 命名来源, 预览保存目录, 品类, 品牌, 错误)，供清单接口展示保存位置"""
-    media_urls, name_source, serial, err = _product_media_urls(product_id)
+    media_urls, name_source, serial, about, err = _product_media_urls(product_id)
     if err or not media_urls: return media_urls, name_source, '', '', '', err
+    name_source = _about_name_source(name_source, about)
     rules = _folder_rules(); model = _pretty_model(_folder_model(name_source, rules))
-    category = _product_category(name_source, rules, model)
-    brand = _product_brand(name_source, category) or _PRODUCT_BRAND_UNKNOWN
+    category = _resolve_product_category(name_source, rules, model)
+    brand = _product_brand(name_source, category) or str((about or {}).get('品牌') or '') \
+            or _PRODUCT_BRAND_UNKNOWN
     folder = _resolve_product_folder(_get_download_dir(), _product_folder_relpath(name_source, category, brand, serial),
             product_id )
     return media_urls, name_source, folder, category, brand, ''
@@ -9106,7 +9519,8 @@ _EF_INDEX_COLUMNS = {'序列号': 1, '序列号键': 2, '名称': 3, '电池': 4
 _EF_IDX_NAME_LETTERS = {'IDX_序列号': 'A', 'IDX_序列号键': 'B', 'IDX_名称': 'C', 'IDX_电池': 'D', 'IDX_内存': 'E', 'IDX_颜色': 'F',
         'IDX_成本': 'G', 'IDX_售价': 'H', 'IDX_备注': 'I', 'IDX_入库时间': 'J', 'IDX_状态': 'K', 'IDX_商品描述': 'L', 'IDX_描述键': 'M',
         'IDX_别名1': 'N', 'IDX_别名2': 'O', 'IDX_别名3': 'P', }
-_EF_CAPACITY_RE = re.compile(r'\d+\s*\+\s*\d+(?:\.\d+)?\s*(?:GB|G|TB|T)?' r'|\d+(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])' r'|(?:32|64|128|256|512|1024|2048)(?!\d)', re.IGNORECASE, )
+# 与文件夹命名同一口径：带 G 的独立容量至少两位数字，避免把 `5G`/`4G` 频段当成容量
+_EF_CAPACITY_RE = re.compile(r'\d+\s*\+\s*\d+(?:\.\d+)?\s*(?:GB|G|TB|T)?' r'|\d{2,}(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])' r'|(?:32|64|128|256|512|1024|2048)(?!\d)', re.IGNORECASE, )
 _EF_BATTERY_RE = re.compile(r'(?:电池\s*(?:容量|健康|效率)?|健康)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%?')
 _EF_CPU_RE = re.compile(r'(?<![A-Za-z])i[3579](?![A-Za-z0-9])')
 _EF_COLOR_KEYWORDS = ('深空灰', '星光色', '远峰蓝', '午夜色', '石墨色', '玫瑰金', '香槟金', '暗紫色', '苍岭绿', '沙漠色', '天蓝色', '云杉绿', '曜石黑', '昆仑霞光',
@@ -9235,10 +9649,15 @@ def _ef_build_records(index_rows: dict, json_items: list) -> dict:
         base = records.get(key, {}); description = str(item.get('商品描述') or base.get('商品描述') or '')
         parsed = _ef_parse_description(description); cost = _ef_parse_money(item.get('拿货价'))
         price = _ef_parse_money(item.get('售价'))
+        # 关于本机是OCR从设备截图里读到的真实机型：描述里的名称缺数字或没有容量时以它为准
+        about = item.get('关于本机') if isinstance(item.get('关于本机'), dict) else {}
+        ocr_name = str(about.get('型号') or '').strip(); ocr_memory = str(about.get('内存') or '').strip()
+        name = base.get('名称') or parsed['名称']
+        if ocr_name and (not name or not re.search(r'\d', str(name))): name = ocr_name
         records[key] = {
-            '名称': base.get('名称') or parsed['名称'],
+            '名称': name,
             '电池': parsed['电池'] if parsed['电池'] not in (None, '') else base.get('电池'),
-            '内存': parsed['内存'] or base.get('内存'),
+            '内存': parsed['内存'] or ocr_memory or base.get('内存'),
             '颜色': parsed['颜色'] or base.get('颜色'),
             '序列号': item.get('货号') or base.get('序列号'),
             '成本': cost if cost is not None else base.get('成本'),

@@ -79,7 +79,9 @@ config/update_password.py
 config/demo_crypto.py
 
 # ---------- 内置第三方工具链（体积 1.1GB，由安装脚本按需下载，绝不入库） ----------
-tools/
+tools/*
+# 例外：本地 OCR 工具源码（4KB 纯文本，随仓库分发，首次运行时由 swiftc 编译到 temp/vision_ocr）
+!tools/vision_ocr.swift
 
 # ---------- 系统与运行残留（macOS 元数据、清理日志） ----------
 .DS_Store
