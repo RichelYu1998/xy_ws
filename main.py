@@ -2903,10 +2903,12 @@ _OCR_ENABLED = os.environ.get('OCR_ENABLED', '1').strip() != '0'
 _OCR_LOCK = threading.Lock(); _OCR_TOOL_STATE = {'ready': False, 'warned': False}
 # 「关于本机」字段标签：iOS 与各安卓ROM叫法不同，按顺序取第一个命中的
 _OCR_MODEL_LABELS = ('型号名称', '设备名称', '手机型号', '产品型号', '设备型号', '型号', '机型', '名称')
-_OCR_CAPACITY_LABELS = ('总容量', '机身存储', '存储空间', '存储')
+_OCR_CAPACITY_LABELS = ('总容量', '机身存储', '存储空间', '存储', '容量')
 _OCR_RAM_LABELS = ('运行内存', '内存', 'ram')
 # 容量/内存只认带单位的数值：`电池容量 100%` 的百分比不能被当成机身存储
 _OCR_SIZE_RE = re.compile(r'\d+(?:\.\d+)?\s*(?:GB|G|TB|T)(?![0-9A-Za-z])', re.IGNORECASE)
+# 电池健康只认带 % 的数值：`电池容量 5000 mAh` 是电池设计容量，不是健康度
+_OCR_BATTERY_RE = re.compile(r'(?:电池\s*(?:健康|健康度|效率|寿命)?|健康|健康度)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%')
 # 取下一行作字段值时，遇到这些标签词说明拿到的是另一个字段名而不是值
 _OCR_LABEL_WORDS = ('型号', '序列号', 'imei', 'meid', 'mac', '版本', '软件', '系统', '内核', '处理器',
                     '基带', '运营商', '内存', '存储', '容量', '电池', '屏幕', '分辨率', '像素', '网络')
@@ -3044,6 +3046,15 @@ def _ocr_split_brand(text: str) -> Tuple[str, str]:
                 if body: return name, body
     return '', source
 
+def _ocr_battery_health(lines: List[str]) -> str:
+    """关于本机里的电池健康度：必须带 % 且不超过 100，`电池容量 5000 mAh` 不算健康度"""
+    text = ' '.join(str(x or '') for x in lines or [])
+    for match in _OCR_BATTERY_RE.finditer(text):
+        value = float(match.group(1))
+        if value > 100: continue
+        return f'{int(value) if value == int(value) else value}%'
+    return ''
+
 def _ocr_about_from_lines(lines: List[str], source: str = '', hint_brand: str = '') -> dict:
     """从OCR文本里认出关于本机：品牌必须来自品牌表、型号主体含数字且不像成色描述"""
     model_raw = _ocr_field(lines, _OCR_MODEL_LABELS)
@@ -3060,8 +3071,8 @@ def _ocr_about_from_lines(lines: List[str], source: str = '', hint_brand: str = 
     about = {'品牌': brand, '型号': f'{brand}{body}', '内存': _ocr_memory_label(lines), '来源': str(source or '')}
     capacity = _ocr_size_near(lines, _OCR_CAPACITY_LABELS)
     if capacity: about['容量'] = capacity
-    battery = _folder_battery_label(' '.join(str(x or '') for x in lines or []))
-    if battery: about['电池'] = battery[2:] if battery.startswith('电池') else battery
+    battery = _ocr_battery_health(lines)
+    if battery: about['电池'] = battery
     if not about['内存']: about.pop('内存')
     return about
 
