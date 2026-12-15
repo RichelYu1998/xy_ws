@@ -6370,6 +6370,106 @@ def _check_layout(metrics, scope, failures):
 
 ## 🔄 最新更新
 
+### v5.0.9.157 (2026-12-15) - 🎯 **商品识别三处口径统一 + 新增 macOS 原生离线 OCR「关于本机」链路：内存/容量正则不再把「5G」的 5 当容量、粘连写法「18promax」兜底判手机、详情页/保存目录/媒体清单统一走 `_resolve_product_category`；设备配置信息改为「JSON 优先、OCR 仅补位」，识别到真实机型即回填 `config/brands_models.txt` 并自动按真实机型改目录名（旧目录按 `.product_id` 自动迁移、同一商品不再出现两份目录）；`/api/changelog` 全量 500 个版本复核空 `changes` 0、`commit` 非 7-10 位真实哈希 0、占位符（`待生成`/`待补充`/`TBD`/空串）0、变更项缺字段 0** - ① 内存识别口径：`_FOLDER_CAPACITY_RE` 与 Excel 填充侧 `_EF_CAPACITY_RE` 由「数字+G」改为三分支同口径——组合写法 `6+128` 优先、带 G 的独立容量要求至少两位数字并加 `(?![0-9A-Za-z])` 右边界、无单位容量走 32/64/128/256/512/1024/2048 白名单，`5G` / `4G` 这类通信频段不再满足任何分支，「红米15R 5G 6+128G白色 电池100% 边框有小磕碰 保修到2027年1月16号」识别为 `6+128` 而不是 `5`；② 粘连型号兜底：新增 `_PHONE_MODEL_SUFFIX_RE = \d\s*(?:promax|pro|plus)(?![a-z])`，在品类判定链末尾兜底，「18promax256g红色」「17promax」「16plus」不再落进「其他/其他」；③ 品类唯一入口：新增 `_resolve_product_category()`，商品详情、保存目录命名、媒体清单预览三处全部改为调用同一函数，规则改动后三处结果必然一致；④ 新增 [tools/vision_ocr.swift](tools/vision_ocr.swift)（4.2KB 纯文本）：直接调用 macOS Vision `VNRecognizeTextRequest`（`zh-Hans`/`zh-Hant`/`en`）+ AVFoundation 抽帧，图片逐行识别、视频均匀抽 6 帧并输出 JSON，不联网、不装第三方模型、零 pip 依赖；⑤ 工具链缓存：`_ocr_tool_binary()` 首次使用时 `swiftc -O` 编译到 `temp/vision_ocr`，源码 mtime 更新自动重编译，非 macOS 或 `OCR_ENABLED=0` 时整段跳过且只提示一次；⑥ 字段提取容错：`_ocr_lines()` 视频多帧优先返回含「关于本机/关于手机/设备信息/系统信息」的那一帧，`_ocr_field()` 兼容「标签:值」同行与上下两行排版并忽略字间距，`_ocr_size_near()` 要求值所在行是纯数值行（机型行里的 `5G` 不会被当成运行内存），`_ocr_memory_label()` 统一输出 `6+128` 口径，`_ocr_split_brand()` 按品牌别名把 `Redmi 15R 5G` 拆成「红米 + 15R 5G」；⑦ 防造假机型：`_ocr_about_from_lines()` 要求型号主体含数字且不含成色/容量词，只有型号代码（如 `M2102K1AC`）时必须能在型号库里查到（`_brand_token_known()`）才认，否则宁可放弃；⑧ 型号库反填：`_backfill_brand_model()` 识别成功即把词条插到 `config/brands_models.txt` 对应品牌行首（已存在跳过、临时文件 + `os.replace` 原子落盘、写后 `_invalidate_brand_caches()` 立即生效），本轮型号库由 26 品牌 2116 条扩到 2147 条（净增 31：苹果 +21、荣耀/红米/vivo/iQOO/小米 各 +2）；⑨ 设备配置改 JSON 优先：新增 `_resolve_product_about()`，读取顺序为「商品 JSON 的 `关于本机` → 本地 `商品信息.json` 的 `关于本机` → 商品描述兜底（描述型号只记作 `描述型号`、不当真实机型）」，只有 JSON 给不出真实机型且目录里确实有媒体时才触发 OCR（最多 4 张图 + 1 段视频、命中即停），JSON 一定有而图片/视频不一定有，因此不再依赖媒体存在；⑩ 命名与回写：`_save_media_files()` 下载完成后解析 about → `_about_name_source()` 用真实机型顶替型号段（描述里已有带数字的有效型号时原样不动）→ `_rename_product_folder()` 改名并按新目录重算媒体相对地址 → `_update_source_product_images(..., about)` 把 `关于本机` 写回源商品 JSON；新增 `_find_product_folder_by_id()` 按 `.product_id` 标记找回旧目录，`_prepare_product_folder()` 在旧目录与新名称不一致且新目录不存在时自动迁移，命名规则升级后不再出现两份目录；`_product_media_urls()` 返回值新增「关于本机」字典（第 4 位），媒体清单预览目录与实际保存目录一致；⑪ 清理与例外：移除 54MB `tools/cloudflared/windows/cloudflared.exe`（run.bat 缺失时走 `install_cloudflared` 自动下载，脚本零改动），`.gitignore` 由 `tools/` 改为 `tools/*` 并新增 `!tools/vision_ocr.swift` 例外，让 OCR 源码随仓库分发、其余第三方工具链仍不入库；⑫ 文档与版本：README.md 与 skill.md 逐字节一致，skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`test/code_style_check.py` 16 项全通过总计问题 0，`python -m py_compile main.py` 与 AST 解析通过，`/api/changelog` 全量 500 个版本字段级复核：空 `changes` 0、`commit` 非真实哈希 0、占位符 0、变更项缺字段 0
+
+#### 更新内容: 识别口径统一 + macOS 原生离线 OCR 关于本机链路
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 内存/容量识别 | 正则 `\d+(?:GB|G)` 会把「红米15R 5G」的 5 当成容量 | 组合写法 `6+128` 优先 + 带 G 的独立容量要求 ≥2 位数字 + 无单位白名单，`5G`/`4G` 不再命中 |
+| 粘连型号 | 「18promax」左边界紧接数字，被手机关键词校验漏判 | `_PHONE_MODEL_SUFFIX_RE` 在品类判定链末尾兜底 |
+| 品类判定 | 详情页 / 保存目录 / 媒体清单各调一个函数，结果可能不一致 | 统一入口 `_resolve_product_category()`，三处必然一致 |
+| 设备配置来源 | 依赖图片/视频 OCR（本地媒体不一定存在） | JSON 优先（商品 JSON → 本地 `商品信息.json` → 描述兜底），OCR 仅补位 |
+| OCR 实现 | 无 | macOS Vision 原生离线 OCR（`tools/vision_ocr.swift`，首次运行编译缓存，零第三方依赖） |
+| 目录命名 | 只用商品描述 | JSON/OCR 拿到真实机型后自动改名，旧目录按 `.product_id` 自动迁移 |
+| 型号库 | 只靠联网 + 本地商品 JSON | OCR 识别成功即回填型号库（已存在跳过、原子落盘、缓存立即失效） |
+
+**修复日期**: 2026-12-15
+**修复类型**: 🎯 精准修复 + ✨ 新功能 + 🔧 功能优化 + 📝 文档同步
+**影响文件**: [main.py](main.py), [tools/vision_ocr.swift](tools/vision_ocr.swift), [config/brands_models.txt](config/brands_models.txt), [.gitignore](.gitignore), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: ad4dea2f
+**变更统计**: +559行 -36行
+**作者**: 小旭二手机（西园路）
+
+##### 1. 🎯 内存/容量识别口径修正：5G 不再被当成容量 (🐛缺陷修复)
+**问题描述**:
+- **现象**: 「红米15R 5G 6+128G白色 电池100% 边框有小磕碰 保修到2027年1月16号」识别出的内存是 `5`，正确值应为 `6+128`
+- **根因**: `_FOLDER_CAPACITY_RE` 的第二分支为 `\d+(?:\.\d+)?\s*(?:GB|G|TB|T)`，`5G` 里的 `5` 满足「数字 + G」，且位于 `6+128G` 之前先命中；Excel 填充侧 `_EF_CAPACITY_RE` 是同一口径，同样误命中
+- **影响范围**: 目录命名、媒体清单、Excel 自动填充三处的容量/内存取值
+
+**修复方案**:
+- **技术实现**: 两条正则改为三分支同口径——① 组合写法 `\d+\s*\+\s*\d+(?:GB|G|TB|T)?` 优先；② 带 G 的独立容量要求至少两位数字并加 `(?![0-9A-Za-z])` 右边界；③ 无单位容量走 32/64/128/256/512/1024/2048 白名单并加右边界，`5G` / `4G` 因此不满足任何分支
+- **参考位置**: [main.py](main.py#L1916)、[main.py](main.py#L9523)
+
+**测试验证**:
+- ✅ 「红米15R 5G 6+128G白色 电池100% 边框有小磕碰 保修到2027年1月16号」→ 内存 `6+128`、容量 `128G`
+- ✅ 「红米15R 5G 8+256G」→ `8+256`；「华为mate60 5G 12+512」→ `12+512`
+- ✅ 「iPhone 15 Pro Max 256G」→ `256G`；「红米15R 5G」无容量写法 → 容量为空，不再返回 `5`
+
+##### 2. 🎯 粘连型号兜底 + 品类判定唯一入口 (🐛缺陷修复)
+**问题描述**:
+- **现象**: 「18promax256g红色」被判为「其他/其他」；同一商品在详情页、保存目录、媒体清单三处显示的品类/品牌可能不一致
+- **根因**: ① 手机型号后缀校验要求 `promax` 左边界不是数字，而 `18promax` 里后缀紧邻数字，关键词校验直接漏判；② 三处各调一个判定函数，规则改动后不同步
+- **影响范围**: 商品详情、保存目录命名、媒体清单预览
+
+**修复方案**:
+- **技术实现**: 新增 `_PHONE_MODEL_SUFFIX_RE = re.compile(r'\d\s*(?:promax|pro|plus)(?![a-z])', re.IGNORECASE)`，在品类判定链末尾兜底；新增统一入口 `_resolve_product_category()`，商品详情、`_product_media_list_payload()`、目录命名三处全部改为调用它
+- **参考位置**: [main.py](main.py#L1926)、[main.py](main.py#L2771)、[main.py](main.py#L3291)
+
+**测试验证**:
+- ✅ 「18promax256g红色」「17promax」「18pro」「16plus」→ 品类「手机」、品牌「苹果」
+- ✅ 同一商品在详情、保存目录、媒体清单三处返回完全相同的品类/品牌
+
+##### 3. ✨ macOS 原生离线 OCR：识别「关于本机」反填型号库 (✨新功能)
+**问题描述**:
+- **现象**: 商品描述里的型号常是「18promax」这类卖家简写甚至没有，型号库也无对应中文词条，识别结果只能落到「其他」
+- **根因**: 缺少「从商品媒体里读真实机型」的能力；本地已下载的图片/视频里通常有一张「关于本机/关于手机」截图，但没有解析手段
+- **影响范围**: 型号识别、型号库沉淀、目录命名
+
+**修复方案**:
+- **技术实现**: 新增 [tools/vision_ocr.swift](tools/vision_ocr.swift)，直接调用 macOS Vision（`VNRecognizeTextRequest`，语言 `zh-Hans`/`zh-Hant`/`en`）+ AVFoundation 抽帧，图片逐行识别、视频均匀抽 6 帧、输出 JSON；main.py 侧 `_ocr_tool_binary()` 首次使用时 `swiftc -O` 编译到 `temp/vision_ocr` 并按源码 mtime 自动重编译，非 macOS 或 `OCR_ENABLED=0` 时整段跳过；`_ocr_lines()` 对视频多帧优先返回含「关于本机/关于手机/设备信息/系统信息」的那一帧；`_ocr_field()` 兼容「标签:值」同行与上下两行排版并忽略字间距；`_ocr_size_near()` 要求值所在行是纯数值行；`_ocr_memory_label()` 统一输出 `6+128`；`_ocr_split_brand()` 按品牌别名剥离中文品牌；`_ocr_about_from_lines()` 要求型号主体含数字且不含成色/容量词，只有型号代码（如 `M2102K1AC`）时必须能在型号库里查到才认，避免编造假机型；`_backfill_brand_model()` 识别成功即把词条插到 `config/brands_models.txt` 对应品牌行首（已存在跳过、临时文件 + `os.replace` 原子落盘、写后失效缓存）
+- **参考位置**: [tools/vision_ocr.swift](tools/vision_ocr.swift)、[main.py](main.py#L2895-L3245)
+
+**测试验证**:
+- ✅ 模拟「关于本机」截图（型号名称 `Redmi 15R 5G` / 存储 `128GB` / 运行内存 `6GB`）→ 识别为「红米15R 5G」、内存 `6+128`
+- ✅ 视频抽帧：多帧里自动选中含「关于本机」标题的那一帧，其它帧无关行不参与字段提取
+- ✅ 型号库反填：`红米 → 15r 5g` 落盘后重复识别不再重复插入
+- ✅ 只有型号代码且库里查不到时放弃识别，不产生虚构机型
+
+##### 4. 🔧 设备配置改为 JSON 优先 + 目录按真实机型自动改名 (🔧功能优化)
+**问题描述**:
+- **现象**: OCR 依赖图片/视频存在，而本地媒体不一定有；命名规则升级后同一商品还会出现两份目录
+- **根因**: 设备配置读取只有 OCR 一条链路；`_prepare_product_folder()` 只按新规则建目录、不认旧目录
+- **影响范围**: 媒体保存、目录命名、源 JSON 回写
+
+**修复方案**:
+- **技术实现**: 新增 `_resolve_product_about()`，读取顺序为「商品 JSON 的 `关于本机` → 本地 `商品信息.json` 的 `关于本机` → 商品描述兜底（描述型号只记作 `描述型号`、不当真实机型）」，只有 JSON 给不出真实机型且目录里确实有媒体时才触发 OCR（最多 4 张图 + 1 段视频、命中即停）；配套 `_product_about_from_json()` / `_read_local_product_json()` / `_collect_ocr_targets()`；`_save_media_files()` 下载完成后解析 about → `_about_name_source()` 用真实机型顶替型号段（描述里已有带数字的有效型号时原样不动）→ `_rename_product_folder()` 改名并按新目录重算媒体相对地址 → `_update_source_product_images(..., about)` 把 `关于本机` 写回源商品 JSON；新增 `_find_product_folder_by_id()` 按 `.product_id` 标记找回旧目录，`_prepare_product_folder()` 在旧目录与新名称不一致且新目录不存在时自动迁移；`_product_media_urls()` 返回值新增「关于本机」字典（第 4 位），媒体清单预览目录与保存目录一致
+- **参考位置**: [main.py](main.py#L3118-L3245)、[main.py](main.py#L1662)、[main.py](main.py#L2867)
+
+**测试验证**:
+- ✅ JSON 有 `关于本机` → 直接使用、零 OCR 调用；JSON 无真实机型且有媒体 → OCR 补位；OCR 失败仍返回 JSON 里的规格
+- ✅ 描述已有 `18promax` 等带数字型号时不被覆盖；只有「白色 电池100%」这类无型号描述时才用真实机型顶替
+- ✅ 命名规则升级后旧目录自动迁移到新名称，同一商品仅一份目录
+- ✅ 媒体清单预览目录 = 实际保存目录
+
+##### 5. 📝 三方文档同步、版本统一与 changelog 终局不变式复核 (📝文档同步)
+**问题描述**:
+- **现象**: 本轮改动未写入 README.md / skill.md，skill.docx 未重生成；`/api/changelog` 的 `changes` 与 `commit` 需再次全量确认无空值、无占位符
+- **根因**: 三方文档互证范式要求同一次变更内完成同步；`changes` / `commit` 的历史兜底逻辑需要逐版本复核
+- **影响范围**: README.md、skill.md、skill.docx、`/api/changelog`
+
+**修复方案**:
+- **技术实现**: 本轮全部改动写入 README.md 并按 `cp README.md skill.md` 保持逐字节一致，`test/generate_docx.py` 由 skill.md 重新生成 skill.docx；run.sh / run.bat 零改动，版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022）；`/api/changelog` 全量 500 个版本复核 `changes` 非空、`meta` 与变更项零占位符；`tools/vision_ocr.swift` 以 `!tools/vision_ocr.swift` 例外入库（`tools/*` 其余仍不入库）；清理 54MB `tools/cloudflared/windows/cloudflared.exe`，run.bat 在缺失时走 `install_cloudflared` 自动下载（脚本未改动）
+- **参考位置**: [README.md](README.md)、[skill.md](skill.md)、[test/generate_docx.py](test/generate_docx.py)、[.gitignore](.gitignore)
+
+**测试验证**:
+- ✅ `cmp README.md skill.md` 无差异；skill.docx 由 skill.md 重新生成、导航锚点全部命中
+- ✅ `test/code_style_check.py` 16 项全通过、总计问题 0；`python -m py_compile main.py` 与 AST 解析通过
+- ✅ `/api/changelog` 全量 500 个版本：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`待生成`/`待补充` 占位 0、变更项缺字段 0
+- ✅ run.sh / run.bat 版本读取仍与 README 首条一致（v5.0.9.157）
+
+---
+
 ### v5.0.9.156 (2026-12-08) - 🔴 **双隧道「无限重启 / 跑完任务隧道就失效 / 浏览器 530」根因根治：`graceful_shutdown` 由 `atexit` 注册后，`/run` 的任务子进程退出时会执行全局 `pkill -f cloudflared`，把父进程正在运行的 hostc 与 CF 一起杀掉；改为「只有持有隧道的 Web 主进程才清理」+「cloudflared 残留按本项目路径匹配」，实测跑完真实任务后两个隧道 PID 均不变、公网均 200；CF 429 连续失败 4 次后冷却拉长到 1 小时，把配额留给限流窗口自然恢复；`/api/changelog` 全量 499 个版本 1246 个变更项字段级复核：空 `changes` 0、`commit` 非哈希 0、占位符 0** - ① 根因定位：v5.0.9.155 的 `graceful_shutdown()` 通过 `atexit.register` 注册，**任何** main.py 进程退出都会执行；其中 `Environment.kill_process_by_name(CLOUDFLARED_PROCESS_NAME)` 在 macOS 上落地为 `pkill -f cloudflared`，命中全机所有 cloudflared 实例；② 触发链还原：`/run` 接口以子进程方式执行 `main.py --task N`，任务跑完子进程正常退出 → `atexit` 触发 → `pkill` 杀掉 Web 主进程正在运行的 hostc 与 cloudflared → 两个隧道的独立守护线程各自发现「进程已退出」→ 自动重启 → 循环，表现为「CF 和 hostc 一起无限重启」「跑完任务隧道就失效」「浏览器 530」；③ 修复一：新增 `_owns_tunnel_processes()`，判定条件为带 `--web` 或当前进程确实持有 `tunnel_process` / `cf_process`，`graceful_shutdown` 只在判定为真时清理隧道，任务子进程退出时整段跳过，回到 12 月之前「退出只停任务、不碰隧道」的行为；④ 修复二：新增 `_kill_stale_cloudflared()`，macOS / Linux 下 `pkill -f` 的匹配串由裸进程名改为本项目 `tools/cloudflared` 目录路径，只清本项目残留、不再误杀同机其它 cloudflared 实例，Windows 保持按进程名清理；⑤ 修复三：`TUNNEL_CONFIG` 新增 `cf_retry_long_delay`（环境变量 `CF_RETRY_LONG_DELAY`，默认 3600 秒）与 `cf_retry_long_after`（`CF_RETRY_LONG_AFTER`，默认 4 次），`_cf_next_cooldown()` 连续失败达到阈值后不再每 900 秒撞一次，而是 1 小时才重试，避免短间隔反复申请把 429 限流窗口不断刷新；⑥ 手工取证：绕开全部业务代码直接执行 `cloudflared tunnel --url http://localhost:8888`，返回 `quick tunnel provisioning failed with status 429`，证明 429 来自 Cloudflare 服务端对出口 IP 的限流，与本次代码无关；⑦ 端到端实测（真实调用 `POST /run`）：调用前 `hostc=73769 cf=76774`，任务 `{"success":true}` 跑完后 `hostc=73769 cf=76774` 两个 PID 均未变化，随后 CF 与 hostc 公网地址均 `HTTP 200`；⑧ 自动恢复实测：限流窗口过后 18:02:59 心跳首次重试即成功拿到新 Quick Tunnel 地址，18:04:01 输出「CF URL 已确认稳定」并推送通知，`/api/tunnel/status` 的 `cloudflare` 段 `running=true`、`retrying=false`；⑨ 规范与回归：`test/code_style_check.py` 16 项全通过、总计问题 0，`python -m py_compile main.py` 与 AST 解析均通过；⑩ Commit 归属修正：新增 `_git_readme_blame_commits()`，一次 `git blame --line-porcelain README.md` 解析「版本标题行由哪次提交写入」，替代原来「查不到就填当前 HEAD」的兜底——v5.0.9.149~153 原先被错填成当时 HEAD `adb5d94a`（格式合法但归属错误），修正后全部归属到真实写入提交 `c02c01f4`；同时按规范模板补齐 v5.0.9.149~156 共 8 个版本缺失的 `**Commit**` 行，499 个版本条目缺 Commit 行 0 个；⑪ 文档与版本：README.md 与 skill.md 写入本条目并保持逐字节一致，skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量 499 个版本 1246 个变更项字段级复核：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、`meta` 与变更项占位符（`待生成` / `待补充` / `TBD` / 空串）0
 
 #### 更新内容: 让「跑完任务隧道就失效」不再发生
