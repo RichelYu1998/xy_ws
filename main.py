@@ -1854,8 +1854,12 @@ _BRAND_MODEL_HEADING_RE = re.compile(r'^\*\*([^*]{2,80})\*\*', re.MULTILINE)
 _BRAND_MODEL_PAREN_RE = re.compile(r'[（(][^()（）]*[)）]'); _BRAND_MODEL_TICK_RE = re.compile(r'`[^`]*`')
 _BRAND_MODEL_TAIL_RE = re.compile(r'[:：*]+$'); _BRAND_MODEL_INVISIBLE_RE = re.compile('\u200b|\u200c|\u200d|\ufeff')
 _BRAND_MODEL_SLASH_RE = re.compile(r'\s*/\s*'); _BRAND_MODEL_CHECKBOX_RE = re.compile(r'\[\s*[xX]?\s*\]')
+# 型号库标题里的代号方括号（`[`X1`] 小米 1`）：先整段剥掉，否则反引号代号被剥后残留「[ ]」，词条变成「[ ] 小米 1」全部报废
+_BRAND_MODEL_BRACKET_RE = re.compile(r'\[[^\[\]]*\]')
 # 型号库里的复选框标记（`[ ] 小米 1`）与表格符号，留在词条里既无用又污染配置，读取/写入时一并剔除
 _BRAND_MODEL_JUNK_RE = re.compile(r'[\[\]{}<>|]')
+# 通用设备词：型号标题常写成「一加手机 2」「黑鲨游戏手机 4」，剥不干净就会入库成废词条
+_BRAND_MODEL_GENERIC_RE = re.compile(r'手机|腾讯')
 _BRAND_MODEL_QUALIFIER_RE = re.compile(r'\s*(全网通版|移动全网通版|全网通|移动版|5g版|4g版|标准版)\s*$')
 # 本地商品 JSON 抽取型号时的规格过滤：型号里带容量/成色/外观描述就不是型号，直接丢弃
 _LOCAL_MODEL_REJECT_RE = re.compile(r'[+＋%]' r'|\d+\s*(?:g|gb|tb|t|mm|寸|英寸|mah)' r'|电池|成色|边框|屏幕|国行|港版|美版|日版|欧版|有锁|无锁' r'|全套|原装|换过|保修|磕碰|划痕|掉漆|磨损|激活|拆修', re.IGNORECASE, )
@@ -1864,7 +1868,14 @@ _LOCAL_MODEL_JUNK_WORD_RE = re.compile(r'耳机|充电|数据线|手机壳|保�
 _LOCAL_MODEL_MAX_LEN = 24; _LOCAL_MODEL_MIN_LEN = 3
 _LOCAL_MODEL_LETTER_RE = re.compile(r'[a-z]'); _BRAND_MODEL_CACHE = {'stamp': None, 'rules': None}
 _BRAND_SOURCES_CACHE = {'stamp': None, 'config': None}; _BRAND_MODEL_ENDPOINT_STATE = {}
-# 每轮更新内的入口可用性：连不通的入口本轮直接跳过，避免 20 个文件 × 3 个入口反复等超时
+_BRAND_STRIP_WORDS_CACHE = {'stamp': None, 'words': None}
+# 本地镜像缓存：联网下到的型号库原文落盘到 config/brand_model_cache/，断网时直接读缓存照常更新
+_BRAND_MODEL_CACHE_DIRNAME = 'brand_model_cache'
+# 每轮更新内的入口健康度：{入口: {'fail': 连续失败次数, 'err': 最后一次错误}}
+# 连续失败达阈值才本轮跳过（一次网络抖动不判死），且每处理 N 个文件回探一次，断网恢复后能自动接回
+_BRAND_MODEL_ENDPOINT_MAX_FAIL = 2; _BRAND_MODEL_ENDPOINT_REPROBE_EVERY = 5
+_BRAND_MODEL_MIN_HEADINGS = 3
+_BRAND_MODEL_RETRY_BASE = int(os.environ.get('BRAND_MODEL_RETRY_BASE_SECONDS', '120'))
 _BRAND_MODEL_UPDATE_LOCK = threading.Lock()
 _BRAND_MODEL_UPDATE_STATE = {'last_result': '', 'last_time': 0.0, 'tokens': 0}
 
@@ -1977,7 +1988,7 @@ def _read_brand_models_config() -> dict:
                 name, _, token_text = line.partition('|'); name = name.strip()
                 tokens = [t.strip().lower() for t in token_text.split(',') if t.strip()]
                 tokens = [_BRAND_MODEL_CHECKBOX_RE.sub(' ', t).strip() for t in tokens]
-                tokens = [t for t in tokens if t and not _BRAND_MODEL_JUNK_RE.search(t)]
+                tokens = [t for t in tokens if _brand_model_token_valid(t)]
                 if not name or not tokens: continue
                 models[current].setdefault(name, []).extend(tokens)
     except Exception as e:  # [HANDLED]
@@ -2030,9 +2041,21 @@ def _brand_update_params() -> dict:
                     800, 1),
             'user_agent': user_agent or _BRAND_SOURCES_DEFAULT_PARAMS['user_agent'], }
 def _brand_strip_words() -> tuple:
-    """型号标题清洗词（品牌名/英文名），按长度降序剥，长词先剥避免残留"""
+    """型号标题清洗词（品牌名/英文名/通用设备词），按长度降序剥，长词先剥避免残留"""
+    stamp = _config_stamp(_brand_sources_config_file()); cached = _BRAND_STRIP_WORDS_CACHE
+    if cached['stamp'] == stamp and cached['words'] is not None: return cached['words']
     words = _read_brand_sources_config()['strip_words']
-    return tuple(sorted((w for w in words if w), key=len, reverse=True))
+    result = tuple(sorted((w for w in words if w), key=len, reverse=True))
+    cached['stamp'] = stamp; cached['words'] = result; return result
+def _brand_model_token_valid(token: str) -> bool:
+    """型号词条有效性：必须含数字，不带表格/方括号符号，不夹品牌词与通用设备词（手机/游戏手机/腾讯）"""
+    token = str(token or '').strip().lower()
+    if not token or _BRAND_MODEL_JUNK_RE.search(token) or _BRAND_MODEL_GENERIC_RE.search(token): return False
+    if not any(ch.isdigit() for ch in token): return False
+    for word in _brand_strip_words():
+        if word in token: return False
+            # 词条里夹着品牌词（腾讯黑鲨游戏手机 3 / 小米12）会让品牌判定自我循环，也永远匹配不上真实描述
+    return True
 def _merge_model_index(base: dict, extra: dict) -> dict:
     """合并型号词条表：同一词条只归第一个声明的品牌，先到先得"""
     merged = {}; claimed = set()
@@ -2041,7 +2064,13 @@ def _merge_model_index(base: dict, extra: dict) -> dict:
             kept = merged.setdefault(brand, [])
             for token in tokens:
                 token = str(token or '').strip().lower()
-                if not token or token in claimed: continue
+                if not token: continue
+                if token[:1].isdigit():
+                    if token not in kept: kept.append(token)
+                    continue
+                        # 纯数字型号（13 / 6 / 5 / 4）跨品牌大量重名，只在本品牌内去重；一旦全局独占，
+                        # 先声明的品牌（华为/小米）会把其他品牌的同名型号全抢走，其余品牌词条直接归零
+                if token in claimed: continue
                 claimed.add(token); kept.append(token)
     return merged
 def _merge_token_lists(base, extra) -> list:
@@ -2049,7 +2078,7 @@ def _merge_token_lists(base, extra) -> list:
     kept = []; seen = set()
     for token in list(base) + list(extra):
         token = str(token or '').strip().lower()
-        if not token or token in seen or _BRAND_MODEL_JUNK_RE.search(token): continue
+        if not token or token in seen or not _brand_model_token_valid(token): continue
         seen.add(token); kept.append(token)
     return kept
 def _read_brand_model_priority() -> tuple:
@@ -2132,6 +2161,8 @@ def _brand_match_pairs(entries) -> list:
             if pinyin and pinyin != alias.lower(): pairs.append((pinyin, name, False))
         for token in tokens:
             if not token: continue
+            if token[0].isdigit(): continue
+                # 纯数字开头的词条（13 / 6 / 5）跨品牌同名太多，只用于已知品牌时校验型号，不参与品牌判定
             pairs.append((token, name, True))
     pairs.sort(key=lambda entry: (1 if entry[2] else 0, -len(entry[0]))); return pairs
 def _brand_pairs_for(key: str, rules: dict) -> list:
@@ -2152,8 +2183,9 @@ def _brand_model_heading_brand(heading: str, default_brand: str) -> str:
 def _brand_model_tokens(heading: str, default_brand: str) -> tuple:
     """把一个型号标题拆成 (品牌, 型号词条)：剥掉代号括号、品牌前缀和版本后缀"""
     brand = _brand_model_heading_brand(heading, default_brand); text = _BRAND_MODEL_INVISIBLE_RE.sub('', heading)
-    text = _BRAND_MODEL_CHECKBOX_RE.sub(' ', text); text = _BRAND_MODEL_TICK_RE.sub(' ', text)
-    text = _BRAND_MODEL_PAREN_RE.sub(' ', text); text = _BRAND_MODEL_TAIL_RE.sub('', text)
+    text = _BRAND_MODEL_BRACKET_RE.sub(' ', text); text = _BRAND_MODEL_TICK_RE.sub(' ', text)
+    text = _BRAND_MODEL_CHECKBOX_RE.sub(' ', text); text = _BRAND_MODEL_PAREN_RE.sub(' ', text)
+    text = _BRAND_MODEL_TAIL_RE.sub('', text)
     text = re.sub(r'\s+', ' ', text).strip().lower(); strip_words = _brand_strip_words(); tokens = []
     for part in _BRAND_MODEL_SLASH_RE.split(text):
         part = part.strip()
@@ -2164,9 +2196,10 @@ def _brand_model_tokens(heading: str, default_brand: str) -> tuple:
             for word in strip_words:
                 if part.startswith(word): part = part[len(word):].lstrip(' -'); changed = True; break
         part = _BRAND_MODEL_QUALIFIER_RE.sub('', part).strip()
-        if len(part) < 2 or len(part) > 40 or not any(ch.isdigit() for ch in part): continue
-        if part[0].isdigit(): continue
-            # 剥掉品牌后只剩「5 Pro」这种纯数字开头片段，做品牌依据会大面积误判，直接丢弃
+        if (len(part) < 2 and not part.isdigit()) or len(part) > 40 or not any(ch.isdigit() for ch in part): continue
+            # 一位数型号（荣耀 6 / 黑鲨 4 / 一加 5）是真实机型，只有「纯数字且只有一位」才放行，其余短词条照旧丢弃
+        if any(word in part for word in strip_words): continue
+            # 词条里还夹着品牌词（腾讯黑鲨游戏手机 3）说明没剥干净，留着会让品牌判定自我循环，丢弃
         if part not in tokens: tokens.append(part)
     return brand, tuple(tokens)
 def _brand_model_parse_markdown(text: str, default_brand: str) -> dict:
@@ -2222,28 +2255,73 @@ def _brand_model_parse_local_json() -> dict:
                 bucket = parsed.setdefault(brand, [])
                 if token not in bucket: bucket.append(token)
     return parsed
+def _brand_model_body_ok(body: str) -> bool:
+    """型号库原文校验：必须是 Markdown 且带足够多型号标题，避免把镜像错误页/半截内容当原文"""
+    if not body or not body.lstrip().startswith('#'): return False
+    return len(_BRAND_MODEL_HEADING_RE.findall(body)) >= _BRAND_MODEL_MIN_HEADINGS
 def _brand_model_fetch_text(filename: str) -> str:
     """按配置里的入口顺序下载型号库原文（原始文件 → CDN → GitHub API），全部失败返回空串"""
     sources = _read_brand_sources_config(); user_agent = _brand_update_params()['user_agent']; last_err = ''
     for template in sources['urls']:
-        if _BRAND_MODEL_ENDPOINT_STATE.get(template) == 'dead': continue
+        state = _BRAND_MODEL_ENDPOINT_STATE.setdefault(template, {'fail': 0, 'err': ''})
+        if state['fail'] >= _BRAND_MODEL_ENDPOINT_MAX_FAIL:
+            last_err = last_err or state['err']; continue
+                # 该入口本轮连续失败已达阈值，跳过；保留它的错误作为失败原因，避免日志里只剩空串
         url = template.format(name=urllib.parse.quote(filename)); headers = {'User-Agent': user_agent}
         if 'api.github.com' in template:
             headers['Accept'] = 'application/vnd.github.raw'
             if _BRAND_MODEL_TOKEN: headers['Authorization'] = f'Bearer {_BRAND_MODEL_TOKEN}'
         req = urllib.request.Request(url, headers=headers); resp, err = safe_urlopen(req)
         if resp is None:
-            last_err = err or '未知错误'
-            if 'HTTPError' not in last_err: _BRAND_MODEL_ENDPOINT_STATE[template] = 'dead'
-                # 连不通（DNS/连接重置/超时）本轮不再尝试该入口；403 限流属可达入口，保留待下轮重试
+            last_err = err or '未知错误'; state['err'] = last_err
+            if 'HTTPError' not in last_err: state['fail'] += 1
+                # 连不通（DNS/连接重置/超时）累计失败次数；403 限流属可达入口，不计入，留待下个文件再试
             continue
         try:
             with resp: body = resp.read().decode('utf-8', 'replace')
         except Exception as e:  # [HANDLED]
-            last_err = f'{type(e).__name__}: {e}'; continue
-        if body.lstrip().startswith('#'): _BRAND_MODEL_ENDPOINT_STATE[template] = 'ok'; return body
-        last_err = '返回内容不是型号库原文'
+            last_err = f'{type(e).__name__}: {e}'; state['err'] = last_err; state['fail'] += 1; continue
+        if _brand_model_body_ok(body):
+            state['fail'] = 0; state['err'] = ''; return body
+        last_err = '返回内容不是型号库原文'; state['err'] = last_err
     log_print(f'[brands_models] 下载失败 {filename}: {last_err[:120]}'); return ''
+def _brand_model_endpoint_health() -> str:
+    """本轮入口健康摘要（域名: 失败次数 + 最后错误），更新失败时一眼看出是断网还是限流"""
+    parts = []
+    for template, state in _BRAND_MODEL_ENDPOINT_STATE.items():
+        host = urllib.parse.urlparse(template).netloc or template[:24]
+        if state['fail'] <= 0: parts.append(f'{host}: 可用')
+        else: parts.append(f"{host}: {state['fail']}次失败({(state['err'] or '未知错误')[:60]})")
+    return ' | '.join(parts)
+def _brand_model_cache_file(filename: str) -> str:
+    """型号库原文的本地镜像缓存路径（与 config/ 同级存放，随仓库一起分发，断网可用）"""
+    return os.path.join(PathManager.get_config_dir(), _BRAND_MODEL_CACHE_DIRNAME, filename)
+def _brand_model_cache_read(filename: str) -> str:
+    """读本地镜像缓存；没有或内容不像型号库原文时返回空串"""
+    path = _brand_model_cache_file(filename)
+    if not os.path.isfile(path): return ''
+    try:
+        with open(path, 'r', encoding='utf-8') as f: body = f.read()
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brands_models] 读取本地缓存失败 {filename}: {type(e).__name__}'); return ''
+    return body if _brand_model_body_ok(body) else ''
+def _brand_model_cache_write(filename: str, body: str) -> None:
+    """把联网下到的原文写入本地镜像缓存（内容未变则跳过，避免每轮刷盘）"""
+    path = _brand_model_cache_file(filename)
+    try:
+        if os.path.isfile(path):
+            with open(path, 'r', encoding='utf-8') as f: old = f.read()
+            if old == body: return
+            if len(old) > len(body) * 2 and _brand_model_body_ok(old):
+                log_print(f'[brands_models] 缓存保留旧版 {filename}：新内容仅 {len(body)} 字节，疑似半截下载，'
+                          f'旧缓存 {len(old)} 字节更完整')
+                return
+                # 镜像偶发返回截断原文时，宁可留旧缓存也不覆盖：旧缓存才是断网时唯一能救命的数据源
+        os.makedirs(os.path.dirname(path), exist_ok=True); tmp_path = path + '.tmp'
+        with open(tmp_path, 'w', encoding='utf-8') as f: f.write(body)
+        os.replace(tmp_path, path)
+    except Exception as e:  # [HANDLED]
+        log_print(f'[brands_models] 写入本地缓存失败 {filename}: {type(e).__name__}: {e}')
 def _write_brand_models_file(models: dict) -> int:
     """型号词条写入 config/brands_models.txt（原子替换），返回写入词条数"""
     lines = ['# 手机型号 → 品牌词条：file/ 商品 JSON + 联网型号库自动生成，也可手工补充', '# 格式：品牌|型号1,型号2（同一型号被多个品牌声明时按 [优先级] 顺序归属）', ]
@@ -2270,26 +2348,51 @@ def _invalidate_brand_caches() -> None:
     _BRAND_RULES_CACHE['stamp'] = None; _BRAND_RULES_CACHE['rules'] = None
     _PRODUCT_META_CACHE['sig'] = None; _PRODUCT_META_CACHE['items'].clear()
 def _update_brand_models_once() -> str:
-    """抓取公开手机型号库并刷新 brands_models.txt，返回 ok / failed / busy"""
+    """抓取公开手机型号库并刷新 brands_models.txt，返回 ok / cached / failed / busy"""
     if not _BRAND_MODEL_UPDATE_LOCK.acquire(blocking=False): return 'busy'
     try:
         _BRAND_MODEL_ENDPOINT_STATE.clear(); sources = _read_brand_sources_config()['sources']
         if not sources:
             _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'; log_print('[brands_models] 联网更新跳过：更新源配置为空')
             return 'failed'
-        models = {}; ok_sources = 0
-        for filename, default_brand in sources:
-            body = _brand_model_fetch_text(filename)
-            if not body or not body.lstrip().startswith('#'): continue
+        models = {}; ok_sources = 0; cache_sources = 0; fetched = []
+        for idx, (filename, default_brand) in enumerate(sources):
+            if idx and idx % _BRAND_MODEL_ENDPOINT_REPROBE_EVERY == 0:
+                for state in _BRAND_MODEL_ENDPOINT_STATE.values(): state['fail'] = max(0, _BRAND_MODEL_ENDPOINT_MAX_FAIL - 1)
+                    # 每 N 个文件回探一次：断网恢复后不必等下一整轮，又不会让坏入口把整轮拖满超时
+            body = _brand_model_fetch_text(filename); from_cache = False
+            if not _brand_model_body_ok(body):
+                body = _brand_model_cache_read(filename); from_cache = bool(body)
+                    # 所有入口都不通时退到本地镜像缓存：数据是上一轮联网成功时落盘的，照样能更新
+            if not _brand_model_body_ok(body): continue
+            if not from_cache: _brand_model_cache_write(filename, body)
             parsed = _brand_model_parse_markdown(body, default_brand)
             if not parsed: continue
-            ok_sources += 1
+            fetched.append(filename)
+            if from_cache: cache_sources += 1
+            else: ok_sources += 1
             for brand, tokens in parsed.items(): models.setdefault(brand, []).extend(tokens)
+        missing = [item for item in sources if item[0] not in fetched]
+        if missing and (ok_sources or cache_sources):
+            for state in _BRAND_MODEL_ENDPOINT_STATE.values(): state['fail'] = 0
+                # 第二轮补抓前清空入口失败计数：第一轮丢的多是单文件超时/瞬时抖动，强制重新回探
+            for filename, default_brand in missing:
+                body = _brand_model_fetch_text(filename)
+                if not _brand_model_body_ok(body): continue
+                _brand_model_cache_write(filename, body)
+                parsed = _brand_model_parse_markdown(body, default_brand)
+                if not parsed: continue
+                fetched.append(filename); ok_sources += 1
+                for brand, tokens in parsed.items(): models.setdefault(brand, []).extend(tokens)
+            retry_note = f'，第二轮补抓成功 {len(fetched) - (len(sources) - len(missing))} 个'
+                # 第一轮失败的文件全部补抓一遍，避免「偶发单文件失败」拖成整轮缺失
+        else: retry_note = ''
         # 本地商品 JSON 与联网型号库同为数据源：联网失败时本地词条仍能落盘，识别能力不回退
         local_models = _brand_model_parse_local_json()
         local_total = sum(len(tokens) for tokens in local_models.values())
-        if ok_sources == 0 and not local_models:
-            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'; log_print('[brands_models] 联网更新失败：无可用数据源，保留现有词条')
+        if ok_sources == 0 and cache_sources == 0 and not local_models:
+            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'
+            log_print(f'[brands_models] 联网更新失败：无可用数据源（本地缓存也为空），保留现有词条；入口状态 {_brand_model_endpoint_health()}')
             return 'failed'
         existing = _read_brand_models_config().get('phone', {}); models = _merge_brand_models(existing, models)
         if local_models: models = _merge_brand_models(models, local_models)
@@ -2297,24 +2400,51 @@ def _update_brand_models_once() -> str:
         if total == 0:
             _BRAND_MODEL_UPDATE_STATE['last_result'] = 'failed'; log_print('[brands_models] 联网更新失败：解析结果为空，保留现有词条')
             return 'failed'
-        _invalidate_brand_caches(); _BRAND_MODEL_UPDATE_STATE['last_result'] = 'ok'
+        _invalidate_brand_caches()
         _BRAND_MODEL_UPDATE_STATE['last_time'] = time.time(); _BRAND_MODEL_UPDATE_STATE['tokens'] = total
-        log_print(f'[brands_models] 更新成功：联网 {ok_sources} 个数据源，'
-                  f'本地商品 JSON 贡献 {local_total} 条，合计 {total} 条型号词条')
-        return 'ok'
+        if ok_sources:
+            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'ok'
+            cache_note = f'，本地缓存兜底 {cache_sources} 个' if cache_sources else ''
+            log_print(f'[brands_models] 更新成功：联网 {ok_sources}/{len(sources)} 个数据源{retry_note}{cache_note}，'
+                      f'本地商品 JSON 贡献 {local_total} 条，合计 {total} 条型号词条')
+            if missing:
+                lost = [name for name, _ in missing if name not in fetched]
+                if lost: log_print(f'[brands_models] 补抓后仍未拿到（用上一轮词条继续）：{"、".join(lost)}')
+            return 'ok'
+        if cache_sources:
+            _BRAND_MODEL_UPDATE_STATE['last_result'] = 'cached'
+            log_print(f'[brands_models] 更新成功（联网不可用）：{cache_sources}/{len(sources)} 个数据源改用本地镜像缓存，'
+                      f'本地商品 JSON 贡献 {local_total} 条，合计 {total} 条；入口状态 {_brand_model_endpoint_health()}')
+            return 'cached'
+        _BRAND_MODEL_UPDATE_STATE['last_result'] = 'partial'
+        log_print(f'[brands_models] 更新不完整：联网 0/{len(sources)} 个数据源全部失败且无本地缓存，'
+                  f'仅本地商品 JSON 贡献 {local_total} 条，合计 {total} 条；入口状态 {_brand_model_endpoint_health()}')
+        return 'partial'
     finally: _BRAND_MODEL_UPDATE_LOCK.release()
 async def _brand_model_update_loop() -> None:
     """后台定时更新型号词条：启动延迟一次，之后按配置的刷新周期轮询"""
     loop = asyncio.get_running_loop(); params = _brand_update_params(); await asyncio.sleep(params['initial_delay'])
+    fail_streak = 0
     while True:
         params = _brand_update_params(); result = 'failed'
         try:
             result = await loop.run_in_executor(_blocking_io_executor, _update_brand_models_once)
         except Exception as e:  # [HANDLED]
             log_print(f'[brands_models] 定时更新异常: {type(e).__name__}: {e}')
-        # 成功按配置周期刷新，失败（断网/限流）按较短周期重试，最多不超过正式周期
-        success_wait = params['update_hours'] * 3600; retry_wait = min(params['retry_minutes'] * 60, success_wait)
-        await asyncio.sleep(success_wait if result == 'ok' else retry_wait)
+        # 成功按配置周期刷新；失败（断网/限流）走 2/4/8/16… 分钟阶梯重试，上限 retry_minutes：
+        # 网络刚恢复就能很快接回，又不会像固定短周期那样一直空转重试
+        success_wait = params['update_hours'] * 3600; retry_cap = min(params['retry_minutes'] * 60, success_wait)
+        if result in ('ok', 'cached'):
+            fail_streak = 0; wait = success_wait
+            if result == 'cached':
+                wait = min(retry_cap, success_wait); log_print(f'[brands_models] 本轮用本地缓存完成更新，'
+                          f'{max(1, wait // 60)} 分钟后重试联网以拿到最新词条')
+        else:
+            fail_streak += 1
+            wait = min(_BRAND_MODEL_RETRY_BASE * (2 ** (fail_streak - 1)), retry_cap)
+            log_print(f'[brands_models] 本轮未拿到联网数据（{result}），{max(1, wait // 60)} 分钟后重试'
+                      f'（连续失败 {fail_streak} 次，上限 {max(1, retry_cap // 60)} 分钟）')
+        await asyncio.sleep(wait)
 def _product_brand(text: str, category: str = '', rules: Optional[dict] = None) -> str:
     """从商品描述里摘出品牌：先按品类品牌表匹配，再全表兜底，找不到返回空串"""
     lower = str(text or '').lower(); rules = rules or _brand_rules()
@@ -2771,6 +2901,8 @@ def _brand_token_known(brand: str, body: str) -> bool:
     for token in _brand_model_rules().get('phone', {}).get(brand, ()) or ():
         token_compact = str(token or '').replace(' ', '').lower()
         if len(token_compact) >= 3 and token_compact in compact: return True
+        if token_compact[:1].isdigit() and compact.startswith(token_compact): return True
+            # 纯数字型号（小米 13 / 荣耀 6 / 一加 5）只有在品牌已定时才敢认，品牌来自商品描述，不会串品牌
     return False
 def _ocr_model_token(about: dict) -> str:
     """型号库词条口径：只留型号主体（去掉中文品牌前缀），如 红米15R 5G → 15r 5g"""

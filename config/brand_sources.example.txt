@@ -32,9 +32,14 @@ letv.md|乐视
 coolpad.md|酷派
 
 [入口]
+# 国内镜像优先（实测可达、走 CDN 不依赖直连 GitHub），任一通即可，按顺序兜底
+https://cdn.jsdmirror.com/gh/KHwang9883/MobileModels@master/brands/{name}
+https://gcore.jsdelivr.net/gh/KHwang9883/MobileModels@master/brands/{name}
+https://testingcf.jsdelivr.net/gh/KHwang9883/MobileModels@master/brands/{name}
 https://gh-proxy.com/https://raw.githubusercontent.com/KHwang9883/MobileModels/master/brands/{name}
+# 直连原始地址（海外网络下最快；国内常被重置，故排在镜像之后）
 https://raw.githubusercontent.com/KHwang9883/MobileModels/master/brands/{name}
-https://cdn.jsdelivr.net/gh/KHwang9883/MobileModels@master/brands/{name}
+# GitHub API 兜底（未认证限流 60 次/小时，可用环境变量 GITHUB_TOKEN 提配额）
 https://api.github.com/repos/KHwang9883/MobileModels/contents/brands/{name}
 
 [参数]
@@ -52,3 +57,5 @@ samsung,realme,meizu,nubia,zte,motorola,moto,nokia,sony
 google,blackshark,smartisan,nothing,letv,coolpad
 华为,荣耀,小米,红米,一加,三星,魅族,努比亚,中兴,摩托罗拉
 诺基亚,索尼,谷歌,黑鲨,锤子,乐视,酷派,真我
+# 通用设备词：型号标题里常写成「一加手机 2」「黑鲨游戏手机 4」，不剥掉就会入库成「手机 2」这种废词条
+手机,游戏手机,腾讯
