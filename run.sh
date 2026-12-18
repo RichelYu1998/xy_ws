@@ -1819,7 +1819,7 @@ run_web() {
     
     if [ "$USE_WATCHDOG_DAEMON" = "1" ]; then
         log "[*] 内置看门狗守护模式（main.py --watchdog）启动中..."
-        nohup "$VENV_PY" main.py --watchdog --web --excel-fill --port "$WEB_PORT" \
+        nohup "$VENV_PY" main.py --from-script --enable-cf --watchdog --web --excel-fill --port "$WEB_PORT" \
             >> "$(pwd)/file/watchdog_daemon.log" 2>&1 &
         PYTHON_PID=$!
         WATCHDOG_PID=$PYTHON_PID
@@ -1827,7 +1827,7 @@ run_web() {
         log "[*] 内置守护进程已启动 (PID: $PYTHON_PID)"
     else
         log "[*] 使用标准模式启动..."
-        nohup "$VENV_PY" main.py --web --excel-fill --port "$WEB_PORT" < /dev/null &
+        nohup "$VENV_PY" main.py --from-script --enable-cf --web --excel-fill --port "$WEB_PORT" < /dev/null &
         PYTHON_PID=$!
         echo "$PYTHON_PID" > "$(pwd)/file/web.pid"
         log "[*] Web服务已启动 (PID: $PYTHON_PID)"
@@ -1954,7 +1954,7 @@ run_web() {
                     log "[看门狗] 🚀 正在重新启动Web服务..."
                     resolve_venv_paths
                     activate_venv
-                    "$VENV_PY" main.py --web --excel-fill --port "$WEB_PORT" < /dev/null &
+                    "$VENV_PY" main.py --from-script --enable-cf --web --excel-fill --port "$WEB_PORT" < /dev/null &
                     PYTHON_PID=$!
 
                     log "[看门狗] ⏱️  等待Web服务启动..."
@@ -2034,7 +2034,7 @@ run_web() {
             log "[DaemonGuard] 正在重新启动守护进程..."
             resolve_venv_paths
             activate_venv
-            nohup "$VENV_PY" main.py --watchdog --web --excel-fill --port "$WEB_PORT" \
+            nohup "$VENV_PY" main.py --from-script --enable-cf --watchdog --web --excel-fill --port "$WEB_PORT" \
                 >> "$(pwd)/file/watchdog_daemon.log" 2>&1 &
             PYTHON_PID=$!
             WATCHDOG_PID=$PYTHON_PID
@@ -2089,7 +2089,7 @@ run_web() {
             log "[AutoRestart] 正在重新启动Web服务..."
             resolve_venv_paths
             activate_venv
-            "$VENV_PY" main.py --web --excel-fill --port "$WEB_PORT" < /dev/null &
+            "$VENV_PY" main.py --from-script --enable-cf --web --excel-fill --port "$WEB_PORT" < /dev/null &
             PYTHON_PID=$!
 
             log "[AutoRestart] 等待Web服务启动..."

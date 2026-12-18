@@ -1068,9 +1068,33 @@ TUNNEL_CONFIG = {'cf_max_retries': 3, 'cf_retry_delay': 300, 'cf_retry_short_del
         'cf_retry_long_delay': int(os.environ.get('CF_RETRY_LONG_DELAY', '900')),
         'cf_retry_long_after': int(os.environ.get('CF_RETRY_LONG_AFTER', '4')),
         'cf_ip_block_cooldown': int(os.environ.get('CF_IP_BLOCK_COOLDOWN', '1800')),
+        'cf_max_429_streak': int(os.environ.get('CF_MAX_429_STREAK', '3')),
+        'cf_min_reprovision_gap': int(os.environ.get('CF_MIN_REPROVISION_GAP', '90')),
         'hostc_startup_grace': 40, 'hostc_url_wait': 30,
         'url_verify_timeout': int(os.environ.get('URL_VERIFY_TIMEOUT', '15')),
         'url_verify_max_retries': int(os.environ.get('URL_VERIFY_MAX_RETRIES', '3')), }
+# CF Quick Tunnel 自动启动开关：默认关闭（不创建、不重试、不心跳），避免无谓触发出口IP限流
+_CF_AUTOSTART = {'enabled': str(os.environ.get('ENABLE_CF', '')).strip().lower() in ('1', 'true', 'yes', 'on')}
+# 隧道启动来源闸门：只有 run.sh / run.bat（或显式 --from-script / XY_LAUNCHED_BY_SCRIPT=1）才允许启动 CF 与 hostc
+_LAUNCH_SOURCE = {'by_script': str(os.environ.get('XY_LAUNCHED_BY_SCRIPT', '')).strip().lower() in ('1', 'true',
+        'yes', 'on'), }
+_LAUNCH_SKIP_LOGGED = {}
+def cf_autostart_enabled():
+    """CF Quick Tunnel 是否允许自动启动：只有 --enable-cf 或 ENABLE_CF=1 才为真"""
+    return bool(_CF_AUTOSTART.get('enabled'))
+def script_launch_enabled():
+    """是否由 run.sh / run.bat 启动：为假时 CF 与 hostc 隧道一律不启动"""
+    return bool(_LAUNCH_SOURCE.get('by_script'))
+def _cf_plan_a_enabled():
+    """Plan A(Named Tunnel) 开关：默认关闭，只用 Plan B Quick Tunnel（设 CF_USE_NAMED_TUNNEL=1 才启用）"""
+    return str(os.environ.get('CF_USE_NAMED_TUNNEL', '')).strip().lower() in ('1', 'true', 'yes', 'on')
+def _launch_skip_notice(key, message):
+    """同一原因只提示一次，避免日志被刷屏"""
+    if _LAUNCH_SKIP_LOGGED.get(key): return
+    _LAUNCH_SKIP_LOGGED[key] = True
+    try:
+        log_print(message)
+    except Exception as exc: _swallow_exc('log_print(message)', exc)
 RETRY_CONFIG = { 'default_max_retries': int(os.environ.get('RETRY_DEFAULT_MAX_RETRIES', '3')),
     'excel_max_retries': int(os.environ.get('RETRY_EXCEL_MAX_RETRIES', '3')),
     'excel_retry_delay': float(os.environ.get('RETRY_EXCEL_RETRY_DELAY', '0.5')),
@@ -7215,7 +7239,11 @@ cf_mode = None; cf_stable_url = None; cf_stable_confirm_count = 0; cf_stable_min
 cf_url_first_seen_time = 0; cf_last_stable_notification_time = 0
 cf_heartbeat_thread = None; cf_last_email_sent_url = None
 cf_last_email_sent_time = 0; _cf_state_lock = threading.Lock(); last_url_invalid_log_time = 0
-cf_retry_state = {'retrying': False, 'next_retry_in': 0, 'next_retry_at': 0, 'last_error': None, 'attempts': 0}
+cf_retry_state = {'retrying': False, 'next_retry_in': 0, 'next_retry_at': 0, 'last_error': None, 'attempts': 0,
+        'suspended': False}
+# 上次成功建链时间：CF 对同一出口IP的 Quick Tunnel 建链有频率限制，
+# 刚建好就被杀再立刻重建必然 429，因此重建前必须留出最小间隔
+cf_last_provision_at = 0
 
 def main():
     while True:
@@ -7472,8 +7500,9 @@ def install_playwright_cdn():
 # 优雅关闭处理器 (v4.6) - 确保资源正确释放
 
 def _owns_tunnel_processes() -> bool:
-    """当前进程是否持有隧道子进程（只有 Web 服务主进程才算）"""
-    return '--web' in sys.argv or tunnel_process is not None or cf_process is not None
+    """当前进程是否真正持有隧道子进程：必须实际创建过 hostc/cloudflared 才算，
+    避免非脚本启动的第二个 Web 实例在退出时按进程名全局清理，把脚本实例的隧道一起杀掉"""
+    return tunnel_process is not None or cf_process is not None
 def graceful_shutdown():
     """优雅关闭：清理所有资源"""
     global tunnel_process, cf_process
@@ -9049,7 +9078,13 @@ if __name__ == '__main__':
     parser.add_argument('--excel-fill-once', action='store_true', help='Excel自动填充只跑一次，不常驻')
     parser.add_argument('--excel-fill-dry-run', action='store_true', help='Excel自动填充只预览不写文件')
     parser.add_argument('--excel-fill-rebuild-index', action='store_true', help='重建商品索引：清空当前JSON里不存在的旧行，再按JSON重新写入')
+    parser.add_argument('--enable-cf', action='store_true',
+            help='启用 Cloudflare Quick Tunnel 自动启动（默认关闭：不创建隧道、不重试，避免触发出口IP限流）')
+    parser.add_argument('--from-script', action='store_true',
+            help='标记由 run.sh / run.bat 启动：允许启动 CF/hostc 隧道（直接运行 main.py 时不启动任何隧道）')
     args = parser.parse_args()
+    if args.enable_cf: _CF_AUTOSTART['enabled'] = True
+    if args.from_script: _LAUNCH_SOURCE['by_script'] = True
     if (args.excel_fill_once or args.excel_fill_dry_run or args.excel_fill_rebuild_index) and not args.web:
         try:
             _ef_excel = _ef_resolve_excel_path(args.excel); _ef_json = _ef_resolve_json_path()
@@ -11448,6 +11483,9 @@ if __name__ == '__main__':
                 logger.debug(f"[Tunnel-Heartbeat] 异常详情: {traceback.format_exc()}"); time.sleep(10)
         def start_tunnel_daemons():
             global tunnel_restart_thread, tunnel_heartbeat_thread, tunnel_daemon_started
+            if not script_launch_enabled():
+                _launch_skip_notice('tunnel_daemons', "[Tunnel] ⏭️ 未通过 run.sh / run.bat 启动，不拉起隧道守护线程")
+                return
             if not tunnel_daemon_lock.acquire(blocking=False): return
             try:
                 if tunnel_restart_thread is None or not tunnel_restart_thread.is_alive():
@@ -11463,10 +11501,16 @@ if __name__ == '__main__':
             finally: tunnel_daemon_lock.release()
         def auto_start_tunnel(force_restart=False, skip_cf=False):
             global tunnel_process, tunnel_url, tunnel_auto_restart, tunnel_restart_thread, tunnel_restart_count, tunnel_last_error, tunnel_need_restart, tunnel_daemon_started, tunnel_type, old_tunnel_url, cf_process, cf_url, cf_mode, url_ready
+            if not script_launch_enabled():
+                _skip_msg = '未通过 run.sh / run.bat 启动，按设计不启动任何隧道（不接触 CF，也不会触发CF限流）'
+                _launch_skip_notice('tunnel_start', f"[Tunnel] ⏭️ {_skip_msg}")
+                return {'success': False, 'url': None, 'error': _skip_msg, 'disabled': True}
             if skip_cf:
                 cf_process_alive = cf_process is not None and cf_process.poll() is None
                 if cf_process_alive: logger.debug(f"[Tunnel] ⏭️ skip_cf=True，CF进程运行中({cf_url})，跳过CF操作")
                 else: logger.debug(f"[Tunnel] ⏭️ skip_cf=True，CF进程未运行，跳过CF操作")
+            elif not cf_autostart_enabled():
+                log_print("[Tunnel] ⏭️ CF 自动启动未启用（默认仅 hostc），不创建 Quick Tunnel、不重试，避免触发出口IP限流")
             else:
                 cf_binary = find_cloudflared_binary()
                 log_print(f"[Tunnel] 🔍 检测 cloudflared: {'✅ 已找到' if cf_binary else '❌ 未找到'} - {cf_binary or 'N/A'}")
@@ -11497,10 +11541,15 @@ if __name__ == '__main__':
                         else:
                             cf_err = cf_result.get('error', '未知') if cf_result else '未知'
                             log_print(f"[Tunnel] ❌ Cloudflare Tunnel 启动失败: {cf_err}")
+                            _blk_after = _cf_block_remaining()
+                            _wait_after = max(TUNNEL_CONFIG['cf_retry_short_delay'], _blk_after)
                             with _cf_state_lock:
                                 cf_retry_state['retrying'] = True; cf_retry_state['last_error'] = cf_err
-                                cf_retry_state['next_retry_in'] = TUNNEL_CONFIG['cf_retry_short_delay']
-                                cf_retry_state['next_retry_at'] = time.time() + TUNNEL_CONFIG['cf_retry_short_delay']
+                                cf_retry_state['next_retry_in'] = _wait_after
+                                cf_retry_state['next_retry_at'] = time.time() + _wait_after
+                            if _blk_after > 0:
+                                log_print(f"[Tunnel] ⏳ CF 地址将在出口IP冷却结束后自动生成（约 {int(_blk_after // 60) + 1} 分钟），"
+                                          f"无需手动操作；hostc 地址不受影响")
                 elif cf_binary:
                     port = args.port if "args" in globals() and hasattr(args,
                             "port") else int(os.environ.get('WEB_PORT', '8888'))
@@ -11942,12 +11991,23 @@ ingress:
                 with open(_p, 'r', encoding='utf-8') as f: _data = json.load(f)
                 return _data if isinstance(_data, dict) else {}
             except (OSError, ValueError): return {}
-        def _cf_write_block_state(blocked_until, reason):
+        def _cf_write_block_state(blocked_until, reason, streak=None):
+            """streak = 连续429次数；达到上限即熔断，之后任何启动都不再向CF发请求"""
+            _old = _cf_read_block_state()
+            try: _streak = int(streak if streak is not None else _old.get('fail_streak', 0) or 0)
+            except (TypeError, ValueError): _streak = 0
             try:
                 FileManager.write_text(_cf_block_state_path(), json.dumps(
-                        {'blocked_until': int(blocked_until), 'reason': reason,
+                        {'blocked_until': int(blocked_until), 'reason': reason, 'fail_streak': _streak,
                          'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False))
             except (OSError, ValueError) as e: logger.debug(f"[Cloudflare] ⚠️ 写入限流状态失败: {e}")
+        def _cf_fail_streak():
+            """连续429计数：达到 cf_max_429_streak 后熔断，脚本重启也不会再请求CF"""
+            try: return int(_cf_read_block_state().get('fail_streak', 0) or 0)
+            except (TypeError, ValueError): return 0
+        def _cf_circuit_open():
+            """熔断是否已打开（打开后一律不发CF请求，只有手动重启/手动启动能复位）"""
+            return _cf_fail_streak() >= TUNNEL_CONFIG['cf_max_429_streak']
         def _cf_clear_block_state():
             try:
                 _p = _cf_block_state_path()
@@ -11975,7 +12035,10 @@ ingress:
             if timeout is None: timeout = TUNNEL_CONFIG['cf_quick_tunnel_timeout']
             """启动 Cloudflare Tunnel（Plan A: Named Tunnel → Plan B: Quick Tunnel，保底至少成功一个）
             启动成功后由 cf_heartbeat_loop 独立验证并发邮件"""
-            global cf_process, cf_url, cf_mode
+            global cf_process, cf_url, cf_mode, cf_last_provision_at
+            if not cf_autostart_enabled():
+                log_print("[Cloudflare] ⏭️ CF 自动启动未启用（默认关闭），不创建 Quick Tunnel，避免触发出口IP限流")
+                return {"success": False, "error": "CF 自动启动未启用（如需启用请加 --enable-cf 或 ENABLE_CF=1）"}
             if port is None: port = int(os.environ.get('WEB_PORT', '8888'))
             cf_binary = find_cloudflared_binary()
             if not cf_binary: return {"success": False, "error": "未找到 cloudflared"}
@@ -11995,11 +12058,30 @@ ingress:
                 """限流统一处理：识别出口IP封禁(1015)→长冷却并持久化，避免反复请求把封禁期越拖越长"""
                 _raw = (raw_output or '').strip()
                 _is_ip_block = _cf_is_ip_blocked_output(_raw)
-                _cd = (TUNNEL_CONFIG['cf_ip_block_cooldown'] if _is_ip_block
-                        else TUNNEL_CONFIG['cf_retry_short_delay'])
+                _attempts_now = int(cf_retry_state.get('attempts', 0) or 0)
+                if _is_ip_block:
+                    _cd = TUNNEL_CONFIG['cf_ip_block_cooldown']
+                else:
+                    _cd = min(TUNNEL_CONFIG['cf_retry_short_delay'] * (2 ** _attempts_now),
+                            TUNNEL_CONFIG['cf_ip_block_cooldown'])
                 _reason = ('Quick Tunnel 出口IP被 Cloudflare 防火墙限流(error code 1015)' if _is_ip_block
                         else 'Quick Tunnel 请求被限流(429)')
-                _cf_write_block_state(time.time() + _cd, _reason)
+                _streak = _cf_fail_streak() + 1
+                if _streak >= TUNNEL_CONFIG['cf_max_429_streak']:
+                    _cd = TUNNEL_CONFIG['cf_ip_block_cooldown'] * 24
+                    _cf_write_block_state(time.time() + _cd, _reason, streak=_streak)
+                    with _cf_state_lock:
+                        cf_retry_state['retrying'] = False; cf_retry_state['last_error'] = _reason
+                        cf_retry_state['next_retry_in'] = 0; cf_retry_state['next_retry_at'] = 0
+                        cf_retry_state['suspended'] = True
+                    if _raw: log_print(f"[Cloudflare] 📋 cloudflared 原始输出: {_raw[:400]}")
+                    log_print(f"[Cloudflare] 🚫 {_reason}")
+                    log_print(f"[Cloudflare] 🔌 已连续 {_streak} 次限流，CF 自动重试已熔断："
+                              f"之后不再向 Cloudflare 发任何请求（重启脚本也不会），"
+                              f"仅 hostc 提供服务；需手动重启或在页面点「启动隧道」才复位")
+                    return {"success": False, "error": _reason}
+                _cd = min(_cd, TUNNEL_CONFIG['cf_ip_block_cooldown'])
+                _cf_write_block_state(time.time() + _cd, _reason, streak=_streak)
                 with _cf_state_lock:
                     cf_retry_state['retrying'] = True; cf_retry_state['last_error'] = _reason
                     cf_retry_state['next_retry_in'] = _cd
@@ -12010,7 +12092,7 @@ ingress:
                 log_print(f"[Cloudflare] ⏳ 该限流按「出口IP」生效，与重启次数无关；"
                           f"已写入冷却 {int(_cd // 60)} 分钟，期间不再请求（重启也不会立刻重试）")
                 return {"success": False, "error": _reason}
-            named_config = _detect_named_tunnel_config()
+            named_config = _detect_named_tunnel_config() if _cf_plan_a_enabled() else {'available': False}
             if named_config['available']:
                 log_print(f"[Cloudflare] 🏠 Plan A: Named Tunnel (自定义域名: {named_config['custom_domain']})...")
                 try:
@@ -12024,6 +12106,7 @@ ingress:
                         time.sleep(SLEEP_CONFIG['short'])
                     if _proc.poll() is None:
                         with _cf_state_lock: cf_process = _proc; cf_url = named_url; cf_mode = 'named'
+                        cf_last_provision_at = time.time()
                         _cf_clear_block_state()
                         log_print(f"[Cloudflare] ✅ Plan A 成功: Named Tunnel {cf_url}，等待心跳验证后发邮件")
                         existing = read_tunnel_urls_file()
@@ -12034,13 +12117,24 @@ ingress:
                         _proc.stdout.close()
                 except Exception as e:  # [HANDLED]
                     log_print(f"[Cloudflare] ❌ Plan A 失败: Named Tunnel 启动异常: {e}，回退到 Plan B...")
-            else: log_print(f"[Cloudflare] ⏭️ Plan A 跳过: 未检测到 Named Tunnel 配置，直接 Plan B...")
+            else: log_print(f"[Cloudflare] ⏭️ Plan A 已禁用（只跑 Plan B Quick Tunnel）")
+            if _cf_circuit_open() and not ignore_block:
+                log_print(f"[Cloudflare] 🔌 CF 自动重试已熔断（连续 {_cf_fail_streak()} 次限流），"
+                          f"本次不向 Cloudflare 发任何请求；仅 hostc 提供服务，需手动复位")
+                return {"success": False, "error": "CF 自动重试已熔断（连续限流），需手动复位"}
             _block_left = 0 if ignore_block else _cf_block_remaining()
             if _block_left > 0:
                 _mins = int(_block_left // 60) + 1
                 log_print(f"[Cloudflare] ⏳ 出口IP仍在 Cloudflare 限流冷却中（剩余约 {_mins} 分钟），"
                           f"跳过 Quick Tunnel，不再发无效请求")
                 return {"success": False, "error": f"出口IP限流冷却中，剩余约{_mins}分钟"}
+            _gap_left = 0 if ignore_block else int(TUNNEL_CONFIG['cf_min_reprovision_gap'] -
+                    (time.time() - cf_last_provision_at))
+            if _gap_left > 0 and cf_last_provision_at > 0:
+                # 刚建链成功就重建，CF 必然按「建链频率」返回 429；这里先按最小间隔静默等待，一个请求都不发
+                log_print(f"[Cloudflare] ⏳ 距上次成功建链仅 {int(time.time() - cf_last_provision_at)} 秒，"
+                          f"为避免触发建链频率限流，再等 {_gap_left} 秒后重建（期间不发任何请求）")
+                return {"success": False, "error": f"建链最小间隔保护中，剩余{_gap_left}秒"}
             log_print(f"[Cloudflare] 🚀 Plan B: Quick Tunnel (临时域名, 端口 {port})...")
             max_retries = TUNNEL_CONFIG['cf_max_retries'] if max_attempts is None else max_attempts;
             retry_delay = TUNNEL_CONFIG['cf_retry_delay']
@@ -12106,6 +12200,7 @@ ingress:
                         if match:
                             _url = match.group(0)
                             with _cf_state_lock: cf_process = _proc; cf_url = _url; cf_mode = 'quick'
+                            cf_last_provision_at = time.time()
                             _cf_clear_block_state()
                             log_print(f"[Cloudflare] ✅ Plan B 成功 (第{attempt + 1}次尝试): Quick Tunnel {cf_url}，等待心跳验证后发邮件")
                             existing = read_tunnel_urls_file()
@@ -12148,13 +12243,20 @@ ingress:
                 return max(delay, _cf_block_remaining())
             def _cf_mark_retry(error_text, cooldown):
                 """把 CF 处于重试等待中的状态暴露出去，前端/接口可显示「CF 正在自动恢复」而不是误判为未启用"""
+                _blk = _cf_block_remaining()
+                _until = max(cooldown, time.time() + _blk)
                 with _cf_state_lock:
                     cf_retry_state['retrying'] = True; cf_retry_state['last_error'] = error_text
-                    cf_retry_state['next_retry_in'] = max(0, int(cf_restart_cooldown - time.time()))
-                    cf_retry_state['next_retry_at'] = cf_restart_cooldown
+                    cf_retry_state['next_retry_in'] = max(0, int(_until - time.time()))
+                    cf_retry_state['next_retry_at'] = _until
                     cf_retry_state['attempts'] = cf_retry_state.get('attempts', 0) + 1
             def _cf_mark_ok():
                 with _cf_state_lock: cf_retry_state.update(retrying=False, last_error=None, next_retry_in=0, next_retry_at=0, attempts=0)
+            def _cf_mark_suspended():
+                """熔断状态：只标记状态供前端展示，不发任何请求"""
+                with _cf_state_lock:
+                    cf_retry_state['retrying'] = False; cf_retry_state['suspended'] = True
+                    cf_retry_state['next_retry_in'] = 0; cf_retry_state['next_retry_at'] = 0
             while True:
                 try:
                     time.sleep(interval)
@@ -12171,7 +12273,22 @@ ingress:
                             if _stale_cf: log_print(f"[CF-Heartbeat] 🧹 已清除失效的CF地址: {_stale_cf}")
                             # 冷却期内也要标记为「重试中」，否则状态接口会显示成 CF 未运行，看不出正在自愈
                             _cf_mark_retry('CF 隧道进程已退出，等待自动重启', cf_restart_cooldown)
+                        _gap_wait = int(TUNNEL_CONFIG['cf_min_reprovision_gap'] - (time.time() - cf_last_provision_at))
+                        if cf_last_provision_at > 0 and _gap_wait > 0 and cf_restart_cooldown < time.time() + _gap_wait:
+                            # 刚建好就被杀（如被其他实例清理进程误杀），立刻重建必然 429，必须先等够最小间隔
+                            cf_restart_cooldown = time.time() + _gap_wait
+                            log_print(f"[CF-Heartbeat] ⏳ 建链仅 {int(time.time() - cf_last_provision_at)} 秒即失效，"
+                                      f"为避免建链频率限流，等待 {_gap_wait} 秒后再重建（期间不发任何请求）")
                         if time.time() > cf_restart_cooldown:
+                            if _cf_circuit_open():
+                                # 熔断后彻底静默：不发请求、不刷日志，避免再触发429
+                                _cf_mark_suspended()
+                                continue
+                            _blk_left = _cf_block_remaining()
+                            if _blk_left > 0:
+                                cf_restart_cooldown = time.time() + _blk_left
+                                _cf_mark_retry('出口IP限流冷却中，暂停请求', cf_restart_cooldown)
+                                continue
                             log_print(f"[CF-Heartbeat] 🔄 尝试自动重启 CF Tunnel...")
                             restart_result = start_cloudflare_tunnel(max_attempts=1)
                             if restart_result and restart_result.get('success'):
@@ -12254,6 +12371,7 @@ ingress:
         def start_cf_heartbeat():
             """启动 CF 心跳守护线程"""
             global cf_heartbeat_thread
+            if not cf_autostart_enabled(): return
             if cf_heartbeat_thread is None or not cf_heartbeat_thread.is_alive():
                 cf_heartbeat_thread = threading.Thread(target=cf_heartbeat_loop, daemon=True)
                 cf_heartbeat_thread.start(); logger.debug(f"[CF-Heartbeat] 启动 Cloudflare Tunnel 心跳守护进程")
@@ -12278,7 +12396,15 @@ ingress:
                         'retry_after': retry}, headers={'Retry-After': str(retry), **_no_store_headers()})
             global tunnel_process, tunnel_url, tunnel_auto_restart, tunnel_restart_thread, tunnel_restart_count, tunnel_last_error, tunnel_need_restart, tunnel_daemon_started, tunnel_type, tunnel_consecutive_failures
             global stable_url, stable_url_confirm_count, url_first_seen_time; tunnel_need_restart = False
+            if not script_launch_enabled():
+                return jsonify({'success': False, 'status': 'disabled',
+                        'error': '当前进程不是通过 run.sh / run.bat 启动，按设计不启动任何隧道（不会接触 CF 限流）'})
             tunnel_consecutive_failures = 0; old_stable_url = stable_url
+            _was_streak = _cf_fail_streak()
+            if _was_streak > 0:
+                _cf_clear_block_state()
+                with _cf_state_lock: cf_retry_state['suspended'] = False
+                log_print(f"[Cloudflare] ♻️ 手动启动：已复位CF熔断/冷却状态（原连续限流 {_was_streak} 次）")
             # 重置稳定性检测状态，确保从头开始验证
             stable_url = None; stable_url_confirm_count = 0
             url_first_seen_time = time.time(); logger.debug(f"[Tunnel/API] 🚀 收到手动启动请求（优先复用，强制重启作为备用）")
@@ -12396,7 +12522,9 @@ ingress:
                 'estimated_remaining_seconds': max(0,
                         (stable_url_min_confirms - stable_url_confirm_count) * 30) if stable_url_confirm_count < stable_url_min_confirms else 0
             }
-            if stable_confirmed:
+            if not script_launch_enabled():
+                detailed_status = 'disabled'; status_message = '⏹️ 非 run.sh / run.bat 启动，隧道全部未启用（不会接触CF限流）'
+            elif stable_confirmed:
                 detailed_status = 'stable'; status_message = f'✅ 公网地址已稳定可用 (已连续验证{stable_url_confirm_count}次)'
             elif verify_status['is_verifying']:
                 detailed_status = 'verifying'
@@ -12410,22 +12538,30 @@ ingress:
             cf_stable_confirmed = (cf_stable_url == cf_url and cf_stable_confirm_count >= cf_stable_min_confirms and
                                    cf_url is not None)
             with _cf_state_lock: _cf_retry = dict(cf_retry_state)
-            _blk_left = _cf_block_remaining()
+            _cf_enabled = cf_autostart_enabled()
+            _blk_left = _cf_block_remaining() if _cf_enabled else 0
             _blk_reason = (_cf_read_block_state().get('reason') or '') if _blk_left > 0 else ''
             _cf_next = (max(0, int(_cf_retry.get('next_retry_at', 0) - time.time()))
-                    if _cf_retry.get('next_retry_at') else int(_cf_retry.get('next_retry_in', 0) or 0))
-            cf_status = {'running': cf_process_running, 'url': cf_url, 'mode': cf_mode, 'stable': cf_stable_confirmed,
+                    if (_cf_retry.get('next_retry_at') and _cf_enabled) else int(_cf_retry.get('next_retry_in', 0) or 0))
+            cf_status = {'enabled': _cf_enabled,
+                    'running': cf_process_running, 'url': cf_url, 'mode': cf_mode, 'stable': cf_stable_confirmed,
                     'verify_count': cf_stable_confirm_count, 'verify_required': cf_stable_min_confirms,
-                    'retrying': bool(_cf_retry.get('retrying')) and not cf_process_running,
+                    'retrying': bool(_cf_retry.get('retrying')) and not cf_process_running and _cf_enabled,
                     'next_retry_in': _cf_next,
                     'retry_attempts': _cf_retry.get('attempts', 0),
                     'last_error': _cf_retry.get('last_error'),
                     'ip_block_remaining': _blk_left,
                     'ip_block_reason': _blk_reason,
-                    'status_message': (f'⏳ {_blk_reason}，冷却中（剩余{int(_blk_left // 60) + 1}分钟）'
+                    'suspended': bool(_cf_retry.get('suspended')) or _cf_circuit_open(),
+                    'fail_streak': _cf_fail_streak(),
+                    'status_message': ('⏹️ 非 run.sh / run.bat 启动，隧道全部未启用（不会接触CF限流）'
+                            if not script_launch_enabled() else ('⏹️ CF 自动启动未启用（仅 hostc），不会触发CF限流' if not _cf_enabled
+                            else (f'🔌 CF 自动重试已熔断（连续 {_cf_fail_streak()} 次限流），不再向CF发任何请求，仅 hostc 可用'
+                            if (_cf_circuit_open() and not cf_process_running) else (
+                            f'⏳ {_blk_reason}，冷却中（剩余{int(_blk_left // 60) + 1}分钟）'
                             if (_blk_left > 0 and not cf_process_running) else ('🔄 CF 隧道限流/异常，正在自动重试恢复'
                             if (_cf_retry.get('retrying') and not cf_process_running) else (
-                            '✅ CF 隧道运行中' if cf_process_running else '⏹️ CF 隧道未运行')))}
+                            '✅ CF 隧道运行中' if cf_process_running else '⏹️ CF 隧道未运行'))))))}
             start_tunnel_daemons()
             return { 'running': is_running, 'url': web_url, 'url_valid': url_valid, 'auto_restart': tunnel_auto_restart,
                 'restart_count': tunnel_restart_count,
@@ -12521,7 +12657,8 @@ ingress:
         def _start_tunnel_background():
             try:
                 tunnel_result = auto_start_tunnel()
-                if tunnel_result['success']:
+                if tunnel_result.get('disabled'): logger.info(f"[Tunnel] ⏭️ 隧道未启用（{tunnel_result.get('error')}）")
+                elif tunnel_result['success']:
                     url = tunnel_result.get('url')
                     if url: logger.info(f"[Tunnel] 隧道启动成功: {url}")
                     else: logger.info(f"[Tunnel] 隧道已就绪，公网地址将由心跳机制获取和验证")
