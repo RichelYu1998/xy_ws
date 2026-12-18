@@ -2688,7 +2688,7 @@ def _product_brand(text, category='', rules=None):
 | 纯数字型号 | 纯数字词条（`13`/`6`/`5`/`4`）只在本品牌内去重、不做跨品牌独占——否则先声明的品牌会把同名型号全抢走、其余品牌词条直接归零；它们也不参与品牌判定（跨品牌同名太多），只在品牌已确定时用于校验型号 |
 | 一行多型号 | 标题里用 `/` 分隔多个型号（`Cool 9 / 酷派 Cool 9s`）时逐个拆开入库，避免整行被当成一个词条 |
 | 联网源 | 公开手机型号库 `KHwang9883/MobileModels` 的 `brands/*.md`，入口顺序由 `config/brand_sources.txt` 定义：**国内镜像优先**（jsdmirror → gcore.jsdelivr → testingcf.jsdelivr → gh-proxy → raw.githubusercontent → GitHub Contents API），任一可用即可；入口连不通（DNS/连接重置/超时）连续失败 2 次才在本轮跳过，且每处理 5 个文件回探一次，断网恢复后不必等下一整轮；403 限流属可达入口不计失败。API 未认证时限流 60 次/小时，可用环境变量 `GITHUB_TOKEN` 提配额 |
-| 本地镜像缓存 | 每次联网成功都把型号库原文原样落盘到 `config/brand_model_cache/*.md`（随仓库分发，约 300KB/20 个文件）；所有入口都不通时直接读缓存照常更新，结果记 `cached`（词条照样合并写入，只是不认作「拿到最新数据」，按短周期继续重试联网）。**断网也能更新，不会出现「联网一直拿不到数据」** |
+| 本地镜像缓存 | 每次联网成功都把型号库原文原样落盘到 `config/brand_model_cache/*.md`（随仓库分发，约 334KB/21 个文件）；所有入口都不通时直接读缓存照常更新，结果记 `cached`（词条照样合并写入，只是不认作「拿到最新数据」，按短周期继续重试联网）。**断网也能更新，不会出现「联网一直拿不到数据」** |
 | 更新周期 | 启动后延迟 `BRAND_MODEL_UPDATE_INITIAL_DELAY`（默认 120s）跑一次，之后每 `BRAND_MODEL_UPDATE_HOURS`（默认 24h）刷新；失败（断网/限流）按 2/4/8/16… 分钟阶梯重试，上限 `BRAND_MODEL_RETRY_MINUTES`（默认 30min，基数可用 `BRAND_MODEL_RETRY_BASE_SECONDS` 调整），网络恢复即快速接回，又不会固定短周期空转 |
 | 失败可诊断 | 联网全失败且本地缓存也为空、只剩本地商品 JSON 时，结果记 `partial`（按短周期重试，不当成功等满一天），日志同时打印入口健康摘要 `域名: 失败次数(最后错误)`，一眼分清是断网还是限流 |
 | 复选框标记 | 型号库里的 `[ ]` / `[x]` 标记与代号方括号（``[`X1`] 小米 1``）在解析与读取时先整段剥掉，再按型号规则过滤，避免反引号代号被剥后残留「[ ]」把整行词条报废 |
@@ -6493,6 +6493,26 @@ def _check_layout(metrics, scope, failures):
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.161 (2026-12-18) - 🔴 **苹果接入联网型号库：此前苹果只靠本地商品 JSON（44 条），`config/brand_sources.txt` 里没有苹果的 md 数据源，iPhone 17/18 这类新型号永远拿不到；实测型号库正确文件名是 `apple_cn.md`（`apple.md` / `iphone.md` 均 404），补上后苹果词条 44 → 117 条** - ① 现象：`brands_models` 每轮都报「联网 20/20 数据源成功」，但苹果的词条只有本地商品 JSON 贡献的那几十条，`config/brand_model_cache/` 里也没有苹果的 md 文件，等于苹果这一支从未联网更新过；② 排查：直接对镜像源请求 `brands/apple.md` → HTTP 404（77 字节「Couldn't find the requested file」）、`brands/iphone.md` → HTTP 404，`brands/apple_cn.md` → HTTP 200 / 34175 字节，说明该型号库的命名规则是「英文品牌名 + `_cn`」，与华为 `huawei_cn.md`、小米 `xiaomi_cn.md` 一致；③ 修复：`config/brand_sources.txt` 与出厂模板 `config/brand_sources.example.txt` 同步新增一行 `apple_cn.md|苹果`，联网数据源 20 → 21，配置热读取立即生效无需重启；④ 解析验证：`_brand_model_body_ok()` 原文校验通过（Markdown + 型号标题 23 条 ≥3），`_brand_model_parse_markdown()` 解析出 73 条苹果词条，覆盖 iPhone 3G/3GS/4/4s/5/5s/5c/6/6 Plus/6s/6s Plus/7/7 Plus/8/8 Plus/11/11 Pro/11 Pro Max/12 mini/12/12 Pro/12 Pro Max/13 mini/13/13 Pro/13 Pro Max/14/14 Plus/14 Pro/14 Pro Max/15/15 Plus/15 Pro/15 Pro Max/16/16 Plus/16 Pro/16 Pro Max/16e/17/17 Pro/17 Pro Max/17e/18 Pro/18 Pro Max 与 Apple Watch Series 1-12 / SE 2-3 / Ultra 2-4、AirPods 4-5 / AirPods Pro 2-3 / AirPods Max 2、HomePod mini 2；⑤ 落盘：原文 34175 字节写入 `config/brand_model_cache/apple_cn.md` 随仓库分发，断网时与其余 20 个 md 一起成为兜底数据源；⑥ 增量合并：与本地商品 JSON 的 44 条做并集（原有顺序在前、只追加新词条），苹果 117 条，全量 2512 → 2585 条 / 25 个品牌；⑦ 实测：`_update_brand_models_once()` 返回 `ok`、耗时 7.8s、21 个数据源全部拿到，「苹果 iPhone 15 Pro Max 256G」「iPhone 13 128G」「Apple Watch Series 3 蜂窝版」「AirPods Pro 2 国行」全部识别为苹果，华为/小米/荣耀/一加/红米同时段识别无回退；⑧ 启动脚本：run.sh / run.bat 零改动，版本仍统一从 README 首条 `### vX.X.X` 读取
+
+#### 更新内容: 苹果也能联网更新型号了
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 苹果数据源 | `brand_sources.txt` 里没有苹果，只靠本地商品 JSON | 新增 `apple_cn.md` → 苹果，联网数据源 20 → 21 |
+| 文件名 | 试 `apple.md` / `iphone.md` 均 404 | 正确名 `apple_cn.md`（200 / 34175 字节），与 `huawei_cn.md` 命名规则一致 |
+| 苹果词条 | 44 条（仅本地 JSON，缺 iPhone 17/18 等新型号） | 117 条（本地 JSON 44 + 型号库 73），全量 2512 → 2585 条 |
+| 断网兜底 | 苹果无缓存文件 | `config/brand_model_cache/apple_cn.md` 随仓库分发 |
+| 识别实测 | iPhone 新型号靠裸型号正则猜 | 「iPhone 13 128G」「Apple Watch Series 3」「AirPods Pro 2」全部命中苹果 |
+| 启动脚本 | — | run.sh / run.bat 零改动，版本仍统一从 README 首条 `### vX.X.X` 读取 |
+
+**修复日期**: 2026-12-18
+**修复类型**: ✨ 功能增强 + 🌐 网络优化
+**影响文件**: [config/brand_sources.txt](config/brand_sources.txt), [config/brand_sources.example.txt](config/brand_sources.example.txt), [config/brands_models.txt](config/brands_models.txt), [config/brand_model_cache/apple_cn.md](config/brand_model_cache/apple_cn.md)
+**Commit**: fba3dd44
+**变更统计**: +1452行 -1行
+**作者**: 小旭二手机（西园路）
 
 ### v5.0.9.160 (2026-12-18) - 🔴 **「只有华为有用，其他品牌全不行」根因根治：`_merge_model_index()` 把纯数字型号（`13`/`6`/`5`/`4`）做跨品牌全局独占，先声明的华为/小米把其他品牌同名型号全抢走，其余品牌词条直接归零；型号标题代号方括号（``[`X1`]``）未整段剥离导致反引号代号剥后残留「[ ]」，小米 237/247 条词条报废；纯数字型号与一位数型号（荣耀 6 / 黑鲨 4 / 一加 5）被 `len>=2` 与「非数字开头」两道闸门挡在库外** - ① 现象：`brands_models` 更新日志显示成功，但实测只有华为能识别，小米/荣耀/一加/魅族/黑鲨/realme/诺基亚等全部落空；② 根因一：`_merge_model_index()` 对同一词条做全局 `claimed` 独占，纯数字型号在华为/小米/红米/荣耀/一加/黑鲨之间大量重名，先到先得导致 25 个品牌里只有排在最前的品牌留下同名型号；③ 修复一：纯数字词条改为「只在本品牌内去重、不做跨品牌独占」，并把它们排除出品牌判定（跨品牌同名太多），只在品牌已确定时用于校验型号；④ 根因二：小米型号库标题形如 ``[`X1`] 小米 1``，`_brand_model_tokens()` 先剥反引号再剥括号，残留「[ ]」前缀让 237/247 条词条成为垃圾值（小米最终仅 13 条、红米 39 条）；⑤ 修复二：新增 `_BRAND_MODEL_BRACKET_RE` 在反引号之前整段剥离代号方括号；⑥ 根因三：`len(part) < 2` 与「必须非数字开头」两道闸门把 `6`/`5`/`4` 这类一位数型号与 `13`/`15` 这类纯数字型号全部挡在库外；⑦ 修复三：一位数纯数字型号放行，`_brand_token_known()` 对纯数字型号按前缀匹配（品牌已定时才用）；⑧ 根因四：`一加手机 2`/`腾讯黑鲨游戏手机 3` 这类标题里的通用设备词没剥干净，入库成「手机 2」废词条；⑨ 修复四：`config/brand_sources.txt` 清洗词新增 `手机,游戏手机,腾讯`，并新增 `_brand_model_token_valid()` 统一校验（含数字、无表格符号、不夹品牌词与通用设备词），读取与合并两条路径都过闸；⑩ 根因五：偶发单文件抓取失败没有二次机会；修复五：一轮里没拿到的文件先清空入口失败计数再补抓一遍，补抓后仍缺的才沿用上一轮词条并在日志点名；⑪ 根因六：镜像偶发返回截断原文或错误页时，仅凭「以 `#` 开头」就判定为原文，半截内容会把完整缓存覆盖掉、把断网兜底数据源一起废掉；修复六：新增 `_brand_model_body_ok()` 原文校验（必须 Markdown 且型号标题 ≥3 条），缓存写入时新内容不足旧缓存一半则保留旧版并日志告警；⑫ 根因七：`/api/changelog` 里 171 个版本的 `meta.commit` 是多哈希串（如 `8d292a4c, f328df31, dd0fb937, ad4dea2f`），违反「`commit` 必须是 7-10 位单一真实哈希」的终局不变式；修复七：新增 `_cl_pick_version_commit()`，多哈希时优先取标题含该版本号的版本标记提交、其次首个哈希、最后回退 HEAD，`_cl_apply_invariants()` 内批量 `git show -s` 取标题后统一归一，171 处全部收敛为单一真实哈希（如 v5.0.9.157 → `f328df31` 即 `docs(v5.0.9.157)` 版本标记提交）；⑬ 验收：联网 `ok` 4 秒 20/20 数据源、模拟全断网 `cached` 25 个品牌 2512 条词条照常更新、截断 1/4 写入后缓存 33339 字节原样保留、错误页/半截内容判定全部为 False、废词条 0、7970 条真实商品描述品牌识别未识别仅 21 条（0.26%，均为「不知道什么机」「显卡」这类本身无品牌信息）、23 个品牌逐条样例全部命中、`bash run.sh` 启动即 `更新成功：联网 20/20 个数据源，合计 2512 条型号词条`、`/api/changelog` 全量 503 个版本复核：空 `changes` 0、`commit` 非单一真实哈希 0、`meta` 占位值 0、变更项字段空 0
 
