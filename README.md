@@ -62,6 +62,7 @@
 | 🔴 PY-CORE-061: 零失效公式自愈范式 (Zero-Stale-Formula Self-Healing) | 写进表格的公式要么本身合法，要么被工具当场重写成合法公式；失效判定 / 模板过滤 / 表内体检 / 写后自证四道闸门 + 常驻兜底自愈（任意单元格三级降级重写、保存后多轮闭环）保证 #REF! 永不外泄 |
 | 🔴 PY-CORE-062: 零回退型号库双数据源范式 (Zero-Regression Dual-Source Model Library) | 联网公开型号库 + file/ 商品 JSON 同轮合并落盘，别名二次剥离 + 配件/成色/颜色/年份四道过滤，联网全失败时本地词条照常落盘、识别能力不回退 |
 | 🔴 PY-CORE-063: 零外置模块单文件归并范式 (Zero-External-Module Single-File Consolidation) | 根目录业务 .py 只允许 main.py 一个，全部子系统归并回主文件；总行数放开到 12000 行（±200~500 冗余），压缩必须 AST 逐节点等价、双闸门零违规 |
+| 🔴 PY-CORE-064: 零限流隧道启动来源闸门范式 (Zero-429 Tunnel Launch-Source Gate) | 不跑 run.sh / run.bat 就绝不接触 Cloudflare、也绝不启动 hostc；`--from-script` + `--enable-cf` 双闸门，Plan B 单轨，429 指数退避 + 三次熔断且重启不复位，仅手动启动可复位 |
 | 📊 完整代码范式汇总表 | 全部范式编号与标题速查 |
 | 🔄 最新更新 | 当前版本变更详情 |
 | 🛡️ 企业级防御性编程规范与安全标准 (Enterprise Security Standards) | 防御性编程与安全基线 |
@@ -4121,10 +4122,10 @@ def install_playwright_cdn():
 | v | 053-053 | 053 | 满 |
 | w | 054-054 | 054 | 满 |
 | x / y | — | — | ✅ 空 |
-| z | 055-061 | 055-061 | 满 |
+| z | 055-064 | 055-064 | 满 |
 
 > 空字母不占号：新范式落在空字母时，按其字母位置插入队列，其后所有范式数字整体 +1（例如新增 j 字母范式，则 033 起全部 +1）。
-> 号位不设人为上限：三位补零自然覆盖 `001`~`999`，若将来突破 999 则进位为四位（`PY-CORE-1000`），前缀与 A-Z 位次规则不变。当前队列长度 61，剩余可用号位无上限。
+> 号位不设人为上限：三位补零自然覆盖 `001`~`999`，若将来突破 999 则进位为四位（`PY-CORE-1000`），前缀与 A-Z 位次规则不变。当前队列长度 64，剩余可用号位无上限。
 
 ### 新增范式标准动作（顺序不可颠倒）
 
@@ -6337,6 +6338,75 @@ def _check_layout(metrics, scope, failures):
 
 ---
 
+## 🔴 PY-CORE-064: 零限流隧道启动来源闸门范式 (Zero-429 Tunnel Launch-Source Gate)
+
+> **创建日期**: 2026-12-18 | **最后更新**: 2026-12-18 | **优先级**: 🔴 P0 强制规范 | **适用范围**: [main.py](main.py) 隧道段（`auto_start_tunnel` / `start_cloudflare_tunnel` / `cf_heartbeat_loop` / `/api/tunnel/*`）、[run.sh](run.sh)、[run.bat](run.bat)
+
+### 核心原则：不手动运行 run.sh / run.bat，就绝不接触 Cloudflare，也绝不启动 hostc
+
+隧道的一切行为（创建、重试、心跳、自愈、发邮件）只允许挂在「脚本启动」这一条入口上；其余任何启动路径（`python main.py`、IDE 直接运行、手动敲命令）都必须**零隧道、零 CF 请求**。CF 出口 IP 限流是按 IP 生效的，任何一次「顺手试一下」都会把封禁期越拖越长，因此重试必须收敛到「不重试」。
+
+| 支柱 | 强制要求 | 违反后果 |
+|---|---|---|
+| **来源闸门** | `--from-script`（或 `XY_LAUNCHED_BY_SCRIPT=1`）→ `script_launch_enabled()`；为假时 `auto_start_tunnel` / `start_tunnel_daemons` / `/api/tunnel/start` 首行直接返回 | 非脚本启动也拉起隧道，凭空触发 429 |
+| **凭据继承** | `--watchdog` 子进程必须原样继承 `--from-script`，看门狗重启不得丢失凭据 | 看门狗一轮重启后闸门失效 |
+| **CF 双开关** | `--enable-cf` 或 `ENABLE_CF=1` → `cf_autostart_enabled()`；为假时 `start_cloudflare_tunnel` / `start_cf_heartbeat` 内部首行直接返回 | 任意调用方（含强制重启）绕过开关偷偷建链 |
+| **Plan B 单轨** | Plan A（Named Tunnel）默认禁用（`_cf_plan_a_enabled()` 恒假，除非 `CF_USE_NAMED_TUNNEL=1`），启动即直接 `Plan B: Quick Tunnel` | 每次启动多一次配置探测与网络交互 |
+| **冷却零请求** | `file/cf_block_state.json` 的 `blocked_until` 未到点前，创建与心跳全部跳过，不发包、不刷日志 | 冷却中仍请求，必然再撞 429 |
+| **指数退避** | 连续 429 冷却 `2 → 4 → 8 → 16 → 30 分钟`（上限 `cf_ip_block_cooldown`） | 固定 2 分钟重试＝每 2 分钟撞一次，延长封禁 |
+| **三次熔断** | 连续 429 达 `cf_max_429_streak`（默认 3）即熔断，`fail_streak` 持久化；熔断后一律不发请求，**重启脚本也不复位** | 重启即重试，把 IP 永久按在封禁里 |
+| **仅手动复位** | 只有页面点「启动隧道」或 `POST /api/tunnel/start` 才清除熔断与冷却 | 自动复位＝自动再撞一次 |
+| **成功清零** | 任何一次建链成功即 `_cf_clear_block_state()`，`fail_streak` 归零 | 历史失败计数残留，误熔断 |
+
+### 启动方式行为矩阵
+
+| 启动方式 | hostc | CF Quick Tunnel | 会碰 CF 限流 |
+|---|---|---|---|
+| `bash run.sh` / `run.bat` | ✅ 启动 | ✅ 启动（脚本已带 `--enable-cf`） | 出口 IP 健康时 0 次；被封时最多 3 次即熔断 |
+| `python main.py --web` | ❌ 不启动 | ❌ 不启动 | 不会 |
+| IDE 直接 Run | ❌ 不启动 | ❌ 不启动 | 不会 |
+| `--from-script` 但无 `--enable-cf` | ✅ 启动 | ❌ 不启动 | 不会 |
+
+### 状态与日志契约
+
+`GET /api/tunnel/status` 的 `cloudflare` 段必须提供：
+
+| 字段 | 含义 |
+|---|---|
+| `enabled` | CF 自动启动开关是否打开 |
+| `running` / `url` / `mode` | 实际建链状态 |
+| `suspended` | 是否已熔断 |
+| `fail_streak` | 连续 429 次数 |
+| `ip_block_remaining` / `ip_block_reason` | 冷却剩余秒数 / 原因 |
+| `next_retry_in` | **必须等于真实剩余秒数**，不得用短延迟冒充 |
+| `status_message` | 中文可读结论（熔断 / 冷却 / 重试中 / 运行中） |
+
+日志统一带 `[Cloudflare]` / `[CF-Heartbeat]` / `[Tunnel]` 前缀；同一拦截原因只打印一次（`_launch_skip_notice`），禁止刷屏。
+
+### 必须避开的坑
+
+| 坑 | 后果 | 正确做法 |
+|---|---|---|
+| 启动时无条件调用 `auto_start_tunnel()` | 非脚本路径也建链，凭空 429 | 首行判断 `script_launch_enabled()` |
+| 429 后固定 2 分钟重试 | 每 2 分钟撞一次，封禁期无限延长 | 指数退避 + 三次熔断 |
+| 熔断只存内存 | 重启脚本即复活重试 | `fail_streak` 落盘 `file/cf_block_state.json` |
+| 状态接口 `next_retry_in` 与 `ip_block_remaining` 不一致 | 页面倒计时造假，用户以为马上恢复 | 统一取 `max(冷却结束时间, 当前+IP冷却剩余)` |
+| 看门狗重启丢 `--from-script` | 闸门失效，隧道被看门狗拉起 | 子进程参数原样透传 |
+| 只改 run.sh 不改 run.bat | Windows 侧行为与 Unix 不一致 | 两脚本全部 `main.py` 调用点 1:1 同步 |
+
+> **判定标准**: 出现「非脚本启动出现 cloudflared 进程 / 非脚本启动日志出现 CF 请求 / 熔断后重启脚本仍出现 429 日志 / 429 后固定间隔重试 / 冷却期内心跳仍在请求 / `next_retry_in` 与 `ip_block_remaining` 不一致 / run.sh 与 run.bat 启动参数不一致」中任意一条，即视为「未符合本范式」。
+
+### 验收自检清单
+
+1. `python -m py_compile main.py` 通过
+2. `python test/code_style_check.py` 全绿（0 问题）
+3. 直接 `python main.py --web` → 日志出现「未通过 run.sh / run.bat 启动，按设计不启动任何隧道」，且 `pgrep cloudflared` 为空
+4. `bash run.sh` → hostc 出地址、CF 出 trycloudflare 地址，`file/tunnel_url.txt` 两行齐全
+5. 人为造 429 连续三次 → 日志出现「CF 自动重试已熔断」，此后重启脚本不再出现任何 429 日志
+6. `run.sh` / `run.bat` 全部 `main.py` 调用点均含 `--from-script --enable-cf`
+
+---
+
 ## 📊 完整代码范式汇总表
 
 | 范式编号 | 首字母 | 名称 | 覆盖文件 | 优先级 |
@@ -6404,19 +6474,72 @@ def _check_layout(metrics, scope, failures):
 | PY-CORE-061 | Z | 零失效公式自愈 (Zero-Stale-Formula Self-Healing) | main.py | 🔴 核心 |
 | PY-CORE-062 | Z | 零回退型号库双数据源 (Zero-Regression Dual-Source Model Library) | main.py / config/brands_models.txt | 🔴 核心 |
 | PY-CORE-063 | Z | 零外置模块单文件归并 (Zero-External-Module Single-File Consolidation) | main.py / 项目根目录全部业务 .py | 🔴 核心 |
+| PY-CORE-064 | Z | 零限流隧道启动来源闸门 (Zero-429 Tunnel Launch-Source Gate) | main.py / run.sh / run.bat | 🔴 核心 |
 
-**总计: 63个核心范式（PY-CORE-001 ~ PY-CORE-063，零跳号 / 零重号 / 零遗漏），按英文标题首字母 A-Z 顺序排列且编号严格升序！**
+**总计: 64个核心范式（PY-CORE-001 ~ PY-CORE-064，零跳号 / 零重号 / 零遗漏），按英文标题首字母 A-Z 顺序排列且编号严格升序！**
 
 ---
 
-**文档版本**: v5.0.9.156  
-**最后更新**: 2026-12-08  
+**文档版本**: v5.0.9.159  
+**最后更新**: 2026-12-18  
 **下次审查**: 2027-01-06  
 **维护者**: 小旭数码开发团队
 
 ---
 
 ## 🔄 最新更新
+
+### v5.0.9.159 (2026-12-18) - 🔴 **「CF 刚建好就 429」根因根治：非脚本实例退出时按进程名全局清理，把脚本实例正在运行的 cloudflared/hostc 一起误杀，心跳检测到进程退出后 2 秒内立刻重建，撞上 CF 建链频率限制直接 429；新增建链最小间隔保护（`cf_min_reprovision_gap` 默认 90 秒）+ `_owns_tunnel_processes()` 改为「只有真正持有子进程才清理」+ PY-CORE-064 零限流隧道启动来源闸门全量落地（`--from-script` / `--enable-cf` 双闸门、429 指数退避 2→4→8→16→30 分钟、连续 3 次熔断落盘且重启不复位、Plan A 默认禁用只走 Plan B Quick Tunnel）+ run.sh / run.bat 全部 `main.py` 调用点统一追加 `--from-script --enable-cf`** - ① 现象复盘：`16:12:04` CF 地址已验证稳定并发邮件，`16:16:13` 另一个非脚本 Web 实例（测试端口 8899）退出，`16:17:12` 脚本实例心跳报「CF 隧道进程已退出」，`16:17:14` 立即重建即 `429`，从「有 CF」到「429」只隔 2 秒；② 根因一：`_owns_tunnel_processes()` 原判定含 `'--web' in sys.argv`，任何 Web 实例退出都会走「按进程名 `pkill -f cloudflared/hostc`」的全局清理，把别的实例持有的隧道一起杀掉；③ 根因二：心跳检测到进程退出后不判断「上次建链距今多久」就立刻重建，而 CF 对同一出口 IP 的 Quick Tunnel 建链有频率限制，秒级重建必然 429；④ 修复一：`_owns_tunnel_processes()` 改为 `tunnel_process is not None or cf_process is not None`，非持有者退出零清理；⑤ 修复二：新增全局 `cf_last_provision_at` 记录上次成功建链时间，新增 `TUNNEL_CONFIG['cf_min_reprovision_gap']`（默认 90 秒，`CF_MIN_REPROVISION_GAP` 可调），`start_cloudflare_tunnel` 与心跳重建分支在间隔不足时直接返回/延后冷却，一个 provisioning 请求都不发；⑥ 修复三：Plan A / Plan B 两条成功分支均写入 `cf_last_provision_at = time.time()`，保证间隔计时从真实建链时刻起算；⑦ 闸门落地：`auto_start_tunnel` / `start_tunnel_daemons` / `start_cloudflare_tunnel` / `start_cf_heartbeat` / `/api/tunnel/start` 五处入口逐层拦截，非脚本启动零隧道、零 CF 请求；⑧ 状态可观测：`/api/tunnel/status` 新增 `suspended` / `fail_streak`，冷却期剩余秒数取真实值；⑨ 脚本同步：run.sh 8 处、run.bat 6 处 `main.py` 调用点统一追加 `--from-script --enable-cf`，两脚本行为 1:1 对齐且版本号仍统一从 README 首条 `### vX.X.X` 读取；⑩ 验收：`py_compile` 通过、`test/code_style_check.py` 16 项全通过（总计问题 0）、`bash run.sh` 启动后 hostc 与 CF 双双出地址且 `429/1015` 计数 0
+
+#### 更新内容: 「有 CF 一瞬间就 429」不再复发
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 进程归属判定 | 任何 `--web` 实例退出都按进程名全局清理 hostc/cloudflared | `_owns_tunnel_processes()` 只在真正持有子进程时才清理，互不误杀 |
+| 建链时机 | 心跳发现进程退出即立刻重建 | `cf_min_reprovision_gap`（默认 90 秒）内不重建，间隔不足零请求 |
+| 建链时间记账 | 无「上次建链时间」概念 | `cf_last_provision_at` 在 Plan A / Plan B 成功分支写入 |
+| 启动来源 | 任意启动方式都会拉起隧道 | `--from-script` + `XY_LAUNCHED_BY_SCRIPT` 双标记，非脚本启动零隧道 |
+| CF 开关 | 启动即无条件建 Quick Tunnel | `--enable-cf` / `ENABLE_CF=1` 才启用，默认关闭 |
+| 429 退避 | 固定 2 分钟重试，越重试封得越久 | 2→4→8→16→30 分钟指数退避，冷却期内零请求零日志 |
+| 熔断 | 无上限重试 | 连续 3 次 429 熔断，`fail_streak` 落盘，重启脚本也不复位 |
+| 启动脚本 | run.sh / run.bat 无来源标记 | 全部调用点统一 `--from-script --enable-cf`，两脚本 1:1 同步 |
+
+**修复日期**: 2026-12-18
+**修复类型**: 🔴 缺陷修复 + 🛡️ 稳定性加固
+**影响文件**: [main.py](main.py), [run.sh](run.sh), [run.bat](run.bat)
+**Commit**: c69f7da9
+**变更统计**: +170行 -33行
+**作者**: 小旭二手机（西园路）
+
+##### 1. 🔴 跨实例误杀导致 CF 秒级重建撞 429 (🐛缺陷修复)
+**问题描述**:
+- **现象**: 下午 `16:12:04` CF 地址已验证稳定并发邮件，几分钟后 CF 进程凭空退出，心跳 2 秒后重建立刻 `429`，用户视角就是「有一瞬间有 CF 了，然后直接 429」
+- **根因**: ① `_owns_tunnel_processes()` 把 `'--web' in sys.argv` 也算作「持有隧道」，于是第二个非脚本 Web 实例（测试用 8899 端口）正常退出时，`graceful_shutdown` 按进程名 `pkill -f cloudflared` / `pkill -f hostc` 全局清理，把脚本实例正在用的隧道一起杀掉；② 心跳发现进程退出后没有任何「建链冷却」概念，立刻发起新的 Quick Tunnel provisioning，而 CF 对同一出口 IP 的建链频率有限制，秒级重建必然 429
+- **影响范围**: CF 地址稳定性、hostc 地址稳定性、429 限流触发频率、`/api/tunnel/status` 的 CF 段
+
+**修复方案**:
+- **技术实现**: ① `_owns_tunnel_processes()` 判定改为 `tunnel_process is not None or cf_process is not None`，只有真正创建过隧道子进程的实例才执行按名清理；② 新增全局 `cf_last_provision_at` 与 `TUNNEL_CONFIG['cf_min_reprovision_gap']`（默认 90 秒），`start_cloudflare_tunnel()` 在建链前先算间隔，不足则直接返回「建链最小间隔保护中，剩余 N 秒」且不发任何请求；③ 心跳进程退出分支同规则：`cf_restart_cooldown` 不足最小间隔时延长冷却并 `log_print` 输出可见原因；④ Plan A / Plan B 成功分支写入 `cf_last_provision_at = time.time()`
+- **参考位置**: [main.py](main.py#L1070)、[main.py](main.py#L7244-L7250)、[main.py](main.py#L7497-L7501)、[main.py](main.py#L12133-L12140)、[main.py](main.py#L12280-L12285)
+
+**测试验证**:
+- ✅ 非脚本实例（8899）退出后 `pgrep -f cloudflared` 不再归零，脚本实例的 CF 进程存活
+- ✅ 建链间隔不足 90 秒时启动函数直接返回剩余秒数，cloudflared 日志零新增 429 行
+- ✅ `bash run.sh` 启动后 hostc 与 CF 均出地址，`429/1015` 计数 0
+
+##### 2. 🔴 零限流隧道启动来源闸门落地 (🛡️稳定性加固)
+**问题描述**:
+- **现象**: 未手动点击「启动隧道」时后台仍会反复创建 Quick Tunnel，把出口 IP 限流窗口越拖越长
+- **根因**: `main.py --web` 启动即无条件调用 `auto_start_tunnel()`，没有任何「启动来源」与「CF 是否允许启动」的判定
+- **影响范围**: 全部隧道启动路径、Cloudflare 出口 IP 信誉
+
+**修复方案**:
+- **技术实现**: 新增 `--from-script`（配合环境变量 `XY_LAUNCHED_BY_SCRIPT`）与 `--enable-cf`（配合 `ENABLE_CF=1`）两个开关，`cf_autostart_enabled()` / `script_launch_enabled()` 统一判定；`auto_start_tunnel`、`start_tunnel_daemons`、`start_cloudflare_tunnel`、`start_cf_heartbeat`、`/api/tunnel/start` 五处入口逐层拦截；429 按 2→4→8→16→30 分钟指数退避，连续 3 次熔断并把 `fail_streak` 落盘到 `file/cf_block_state.json`，重启脚本不复位；run.sh 8 处、run.bat 6 处调用点统一追加 `--from-script --enable-cf`
+- **参考位置**: [main.py](main.py#L7255-L7290)、[run.sh](run.sh#L1819-L1826)、[run.bat](run.bat)
+
+**测试验证**:
+- ✅ `python main.py --web` 启动日志输出「未通过 run.sh / run.bat 启动，按设计不启动任何隧道」，`pgrep cloudflared` 为空
+- ✅ `bash run.sh` 启动后隧道正常创建，行为与旧脚本一致
+- ✅ 熔断状态下重启脚本，日志零 429、零 provisioning 请求
 
 ### v5.0.9.158 (2026-12-18) - 🔴 **Cloudflare Quick Tunnel 429/1015 限流「越重启越封」根因根治 + hostc 公网地址无理由漂移修复 + CF 状态倒计时失真修复；限流冷却从内存搬到磁盘（重启不清零）、冷却期内不再发无效请求，退避上限由 3600 秒下调到 900 秒（15 分钟封顶），hostc 连续验证失败阈值 2→5 次，`/api/tunnel/status` 新增 `ip_block_remaining` 与绝对时间戳 `next_retry_at`；自定义 CF 域名（Named Tunnel）配置彻底删除、只保留 Quick CF；`/api/changelog` 全量 500 个版本 1252 个变更项复核：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、占位符字段值 0** - ① 限流根因：出口 IP 为运营商 CGNAT 共享地址，Cloudflare 按出口 IP 计 1015/429，进程重启并不改变出口 IP，因此「重启换地址」只会不断刷新限流窗口、越重启封得越久；② 冷却落盘：新增 `_cf_block_state_path()` / `_cf_read_block_state()` / `_cf_write_block_state()` / `_cf_clear_block_state()` / `_cf_block_remaining()`，冷却截止时间写入 `file/cf_block_state.json`，进程重启后仍读得到，不再「一重启就清零」；③ 无效请求拦截：`start_cloudflare_tunnel(port, timeout, max_attempts, ignore_block)` 启动前先查冷却剩余，冷却中直接跳过 Quick Tunnel 创建，不发任何必然失败的 provisioning 请求，`ignore_block=True` 仅供手动强制重启绕过；④ 统一限流出口：新增 `_cf_report_rate_limit(raw_output)` 与 `_cf_is_ip_blocked_output(text)`，按 cloudflared 原始日志区分「1015 IP 级封禁」与普通 429，前者用 `cf_ip_block_cooldown`（默认 1800 秒）、后者用 `cf_retry_short_delay`，原始日志一并落 DEBUG 便于取证；⑤ 退避封顶下调：`cf_retry_long_delay` 默认 3600→900 秒、`cf_retry_long_after` 仍为连续 4 次，退避序列 120→240→480→900 封顶，最长等 15 分钟就重试，不再留 1 小时空窗；⑥ 心跳与冷却取最大值：心跳循环取 `max(delay, _cf_block_remaining())`，冷却期内不重试；Plan A / Plan B 任一分支成功即 `_cf_clear_block_state()` 清标记；⑦ 状态接口可观测：`/api/tunnel/status` 的 `cloudflare` 段新增 `ip_block_remaining`，`next_retry_at` 改为绝对时间戳，接口返回时实时算剩余秒数，倒计时不再停在失败那一刻的快照值；⑧ hostc 地址漂移修复：`max_url_verify_failures` 由 2 提到 5，本地网络偶发超时不再立刻换地址，触发重启时用 `log_print` 输出可见原因（连续失败次数），不再只写 DEBUG；⑨ 失效地址清理边界修复：CF 进程退出后内存 `cf_url` 已空时，原逻辑不会回写 `tunnel_url.txt`，失效地址残留会被下次启动读到，改为按进程退出分支统一清除；⑩ 自定义域名配置删除：删除 `.cloudflared/config.yml` 与隧道凭据 `b3d0230d-…json`（配置保留为 `config.yml.disabled` 模板），程序不再误判 Named Tunnel 可用并对外发送被本地网络阻断的 `cc.cd` 地址，只保留 Quick CF 一条链路；⑪ 异常静默清零：`except OSError: pass` 改为 `except OSError as _exc: _swallow_exc('列出 cloudflared 凭据目录', _exc)`，`test/code_style_check.py` 16 项全通过、总计问题 0；⑫ 文档与版本：README.md 与 skill.md 逐字节一致、skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量 500 个版本 1252 个变更项字段级复核：空 `changes` 0、`commit` 非真实哈希 0、占位符（`待生成` / `待补充` / `TBD`）字段值 0，v5.0.9.61 的 `Commit` 行去掉「(已提交到本地)」尾巴改为纯哈希 `2e3d4428`
 
