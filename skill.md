@@ -6418,6 +6418,101 @@ def _check_layout(metrics, scope, failures):
 
 ## 🔄 最新更新
 
+### v5.0.9.158 (2026-12-18) - 🔴 **Cloudflare Quick Tunnel 429/1015 限流「越重启越封」根因根治 + hostc 公网地址无理由漂移修复 + CF 状态倒计时失真修复；限流冷却从内存搬到磁盘（重启不清零）、冷却期内不再发无效请求，退避上限由 3600 秒下调到 900 秒（15 分钟封顶），hostc 连续验证失败阈值 2→5 次，`/api/tunnel/status` 新增 `ip_block_remaining` 与绝对时间戳 `next_retry_at`；自定义 CF 域名（Named Tunnel）配置彻底删除、只保留 Quick CF；`/api/changelog` 全量 500 个版本 1252 个变更项复核：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、占位符字段值 0** - ① 限流根因：出口 IP 为运营商 CGNAT 共享地址，Cloudflare 按出口 IP 计 1015/429，进程重启并不改变出口 IP，因此「重启换地址」只会不断刷新限流窗口、越重启封得越久；② 冷却落盘：新增 `_cf_block_state_path()` / `_cf_read_block_state()` / `_cf_write_block_state()` / `_cf_clear_block_state()` / `_cf_block_remaining()`，冷却截止时间写入 `file/cf_block_state.json`，进程重启后仍读得到，不再「一重启就清零」；③ 无效请求拦截：`start_cloudflare_tunnel(port, timeout, max_attempts, ignore_block)` 启动前先查冷却剩余，冷却中直接跳过 Quick Tunnel 创建，不发任何必然失败的 provisioning 请求，`ignore_block=True` 仅供手动强制重启绕过；④ 统一限流出口：新增 `_cf_report_rate_limit(raw_output)` 与 `_cf_is_ip_blocked_output(text)`，按 cloudflared 原始日志区分「1015 IP 级封禁」与普通 429，前者用 `cf_ip_block_cooldown`（默认 1800 秒）、后者用 `cf_retry_short_delay`，原始日志一并落 DEBUG 便于取证；⑤ 退避封顶下调：`cf_retry_long_delay` 默认 3600→900 秒、`cf_retry_long_after` 仍为连续 4 次，退避序列 120→240→480→900 封顶，最长等 15 分钟就重试，不再留 1 小时空窗；⑥ 心跳与冷却取最大值：心跳循环取 `max(delay, _cf_block_remaining())`，冷却期内不重试；Plan A / Plan B 任一分支成功即 `_cf_clear_block_state()` 清标记；⑦ 状态接口可观测：`/api/tunnel/status` 的 `cloudflare` 段新增 `ip_block_remaining`，`next_retry_at` 改为绝对时间戳，接口返回时实时算剩余秒数，倒计时不再停在失败那一刻的快照值；⑧ hostc 地址漂移修复：`max_url_verify_failures` 由 2 提到 5，本地网络偶发超时不再立刻换地址，触发重启时用 `log_print` 输出可见原因（连续失败次数），不再只写 DEBUG；⑨ 失效地址清理边界修复：CF 进程退出后内存 `cf_url` 已空时，原逻辑不会回写 `tunnel_url.txt`，失效地址残留会被下次启动读到，改为按进程退出分支统一清除；⑩ 自定义域名配置删除：删除 `.cloudflared/config.yml` 与隧道凭据 `b3d0230d-…json`（配置保留为 `config.yml.disabled` 模板），程序不再误判 Named Tunnel 可用并对外发送被本地网络阻断的 `cc.cd` 地址，只保留 Quick CF 一条链路；⑪ 异常静默清零：`except OSError: pass` 改为 `except OSError as _exc: _swallow_exc('列出 cloudflared 凭据目录', _exc)`，`test/code_style_check.py` 16 项全通过、总计问题 0；⑫ 文档与版本：README.md 与 skill.md 逐字节一致、skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`/api/changelog` 全量 500 个版本 1252 个变更项字段级复核：空 `changes` 0、`commit` 非真实哈希 0、占位符（`待生成` / `待补充` / `TBD`）字段值 0，v5.0.9.61 的 `Commit` 行去掉「(已提交到本地)」尾巴改为纯哈希 `2e3d4428`
+
+#### 更新内容: 429 限流不再「越重启越封」+ 公网地址不再乱漂
+
+| 环节 | 旧做法 | 新做法 |
+|---|---|---|
+| 限流状态 | 只存在内存 `cf_retry_state`，进程一退出就清零 | 落盘 `file/cf_block_state.json`，重启后继续遵守冷却 |
+| 冷却期启动 | 冷却中仍尝试创建 Quick Tunnel，必然再撞 429 | 冷却期内直接跳过创建，不发无效请求 |
+| 限流分级 | 429 一律同一节奏重试 | 1015 IP 级封禁用 `cf_ip_block_cooldown`（1800 秒），普通 429 用短冷却 |
+| 退避上限 | 连续失败 4 次后 3600 秒才重试 | 900 秒封顶（120→240→480→900），最长等 15 分钟 |
+| 倒计时展示 | `next_retry_in` 是失败瞬间的快照，倒数不动 | `next_retry_at` 绝对时间戳，接口实时算剩余秒数 |
+| hostc 换地址 | 连续 2 次验证失败即重启换地址 | 阈值 5 次，重启原因用 `log_print` 可见 |
+| 公网地址链路 | Named Tunnel（自定义域名）+ Quick CF 两条并存 | 只保留 Quick CF，`cc.cd` 无效配置改为 `.disabled` 模板 |
+
+**修复日期**: 2026-12-18
+**修复类型**: 🔴 缺陷修复 + 🛡️ 稳定性加固
+**影响文件**: [main.py](main.py), [README.md](README.md), [skill.md](skill.md), [skill.docx](skill.docx)
+**Commit**: 9bf2c898
+**变更统计**: +132行 -37行
+**作者**: 小旭二手机（西园路）
+
+##### 1. 🔴 CF 429/1015 限流冷却落盘：重启不再清零、冷却期不发无效请求 (🐛缺陷修复)
+**问题描述**:
+- **现象**: Quick Tunnel 持续返回 `quick tunnel provisioning failed with status 429`，手动重启进程后依旧 429，且重启越频繁恢复越慢
+- **根因**: ① Cloudflare 按出口 IP（运营商 CGNAT 共享地址）计限流，进程重启不改变出口 IP；② 限流状态只存在内存 `cf_retry_state`，进程一退出就清零，重启后立刻再次申请，把限流窗口不断刷新
+- **影响范围**: Quick Tunnel 地址获取、`/api/tunnel/status` 的 CF 段、公网地址推送
+
+**修复方案**:
+- **技术实现**: 新增 `_cf_block_state_path()` / `_cf_read_block_state()` / `_cf_write_block_state()` / `_cf_clear_block_state()` / `_cf_block_remaining()` 五个函数，冷却截止时间写入 `file/cf_block_state.json`；`start_cloudflare_tunnel(..., ignore_block=False)` 启动前先查剩余冷却，冷却中直接跳过创建；新增 `_cf_is_ip_blocked_output()` 识别 1015 IP 级封禁，`_cf_report_rate_limit()` 统一落状态并输出 cloudflared 原始日志；Plan A / Plan B 成功分支调用 `_cf_clear_block_state()` 清标记
+- **参考位置**: [main.py](main.py#L11935-L12010)
+
+**测试验证**:
+- ✅ 冷却期内调用启动函数直接返回剩余冷却秒数，不产生新的 provisioning 请求（cloudflared 原始日志零新增 429 行）
+- ✅ 进程重启后 `_cf_block_remaining()` 仍返回非零剩余时间，说明冷却状态已持久化
+- ✅ 隧道成功启动后 `file/cf_block_state.json` 被清除，下一次失败重新计时
+
+##### 2. 🔴 退避上限 3600→900 秒 + 倒计时改绝对时间戳实时倒数 (🐛缺陷修复)
+**问题描述**:
+- **现象**: ① 连续失败 4 次后要等 1 小时才重试，限流窗口早已恢复却仍在空等；② `/api/tunnel/status` 的「下次重试」数字是失败那一刻算好的快照，之后一直不动
+- **根因**: ① `cf_retry_long_delay` 默认 3600 秒；② 只存了相对秒数 `next_retry_in`，接口每次返回同一个快照值
+- **影响范围**: CF 自动恢复速度、状态接口的可读性
+
+**修复方案**:
+- **技术实现**: `cf_retry_long_delay` 默认值改为 900 秒（环境变量 `CF_RETRY_LONG_DELAY` 可调），退避序列 120→240→480→900 封顶；`cf_retry_state` 新增 `next_retry_at` 绝对时间戳，失败时写 `time.time() + delay`，接口返回时按 `next_retry_at - time.time()` 实时算剩余秒数（`next_retry_at` 缺省时回退旧的 `next_retry_in`）
+- **参考位置**: [main.py](main.py#L1068)、[main.py](main.py#L7218)、[main.py](main.py#L12413-L12423)
+
+**测试验证**:
+- ✅ 连续失败 4 次后的冷却值为 900 秒，退避序列输出 120 / 240 / 480 / 900
+- ✅ 接口连续两次调用返回的剩余秒数依次递减，不再固定不变
+
+##### 3. 🔴 hostc 公网地址不再无理由漂移 (🐛缺陷修复)
+**问题描述**:
+- **现象**: 公网地址偶发被换掉，重启原因在常规日志里看不到，本地网络对 hostc 域名偶发超时即触发换地址
+- **根因**: `max_url_verify_failures` 只有 2 次，本地网络抖动两次就判定地址失效；重启原因只写 DEBUG
+- **影响范围**: 公网地址稳定性、地址推送通知
+
+**修复方案**:
+- **技术实现**: `max_url_verify_failures` 由 2 提到 5，连续 5 次验证失败才重启换地址；触发重启时改用 `log_print` 输出「连续不可用 N 次，重启 hostc 隧道」可见原因
+- **参考位置**: [main.py](main.py#L11341)、[main.py](main.py#L11393-L11394)
+
+**测试验证**:
+- ✅ 连续 2~4 次验证失败不再触发重启，地址保持不变
+- ✅ 连续 5 次失败才重启，且常规日志可见重启原因
+
+##### 4. 🏗️ 只保留 Quick CF：自定义域名 Named Tunnel 配置彻底删除 (🏗️架构优化)
+**问题描述**:
+- **现象**: 程序可能误判 Named Tunnel 可用，对外发送 `test1998.cc.cd` 这类被本地网络 Host/SNI 级阻断的地址，用户打开即失败
+- **根因**: `.cloudflared/config.yml` 与隧道凭据文件存在时启动逻辑会走 Plan A（Named Tunnel）
+- **影响范围**: 隧道启动分支、公网地址推送
+
+**修复方案**:
+- **技术实现**: 删除 `.cloudflared/config.yml` 与隧道凭据 `b3d0230d-…json`，配置保留为 `config.yml.disabled` 模板（不进启动分支），启动逻辑只走 Quick CF 一条链路；域名侧问题（`cc.cd` 后缀本地阻断）与本项目代码无关，不再尝试
+- **参考位置**: [main.py](main.py#L11974-L12110)、`.cloudflared/config.yml.disabled`
+
+**测试验证**:
+- ✅ 删除后启动不再尝试 Named Tunnel，`/api/tunnel/status` 的 `cloudflare.mode` 只出现 quick 分支
+- ✅ 不再对外推送 `cc.cd` 地址
+
+##### 5. 📝 三方文档同步 + 双闸门 0 违规 + changelog 终局复核 (📝文档同步)
+**问题描述**:
+- **现象**: 本轮改动未写入 README.md / skill.md，skill.docx 未重生成；`/api/changelog` 的 `changes` 与 `commit` 需全量复核；README 里 v5.0.9.61 的 `Commit` 行带「(已提交到本地)」尾巴，不是纯哈希
+- **根因**: 三方文档互证范式要求同一次变更内完成同步；历史条目存在人工备注残留
+- **影响范围**: README.md、skill.md、skill.docx、`/api/changelog`
+
+**修复方案**:
+- **技术实现**: 本轮全部改动写入 README.md 并按 `cp README.md skill.md` 保持逐字节一致，`test/generate_docx.py` 由 skill.md 重新生成 skill.docx；run.sh / run.bat 零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022）；v5.0.9.61 的 `Commit` 行改为纯哈希 `2e3d4428`；`except OSError: pass` 改为 `_swallow_exc()` 调用，`test/code_style_check.py` 16 项 0 违规
+- **参考位置**: [README.md](README.md)、[skill.md](skill.md)、[test/generate_docx.py](test/generate_docx.py)
+
+**测试验证**:
+- ✅ `test/code_style_check.py` 16 项全通过、总计问题 0；`python -m py_compile main.py` 通过
+- ✅ `/api/changelog` 全量 500 个版本 1252 个变更项：空 `changes` 0、`commit` 非 7-10 位真实哈希 0、占位符字段值 0、`meta` 六字段空值 0
+- ✅ README.md 与 skill.md `diff` 0 行；skill.docx 由 skill.md 重新生成
+
+---
+
 ### v5.0.9.157 (2026-12-15) - 🎯 **商品识别三处口径统一 + 新增 macOS 原生离线 OCR「关于本机」链路：内存/容量正则不再把「5G」的 5 当容量、也不再被型号加号（`三星S24+`）误读成 `4+5`，粘连写法「18promax」兜底判手机、详情页/保存目录/媒体清单统一走 `_resolve_product_category`；设备配置信息改为「JSON 优先、OCR 仅补位」，识别到真实机型即回填 `config/brands_models.txt` 并自动按真实机型改目录名（旧目录按 `.product_id` 自动迁移、同一商品不再出现两份目录）；`/api/changelog` 全量 500 个版本复核空 `changes` 0、`commit` 非 7-10 位真实哈希 0、占位符（`待生成`/`待补充`/`TBD`/空串）0、变更项缺字段 0** - ① 内存识别口径：原先目录侧 `_FOLDER_CAPACITY_RE` 与 Excel 填充侧 `_EF_CAPACITY_RE` 两份重复正则合并为单一 `_FOLDER_CAPACITY_PATTERNS` 元组 + `_capacity_search()` 统一入口（目录命名、媒体清单、Excel 自动填充三处同源，改口径只改一处），六条分支按优先级依次匹配：无空格组合 `8+256G`、允许空格的组合 `16+ 1TB`、独立 `1TB`、独立 `1T`/`2T`、带 G 的独立容量（要求至少两位数字并加 `(?![0-9A-Za-z])` 右边界）、无单位白名单；两条组合分支左侧再加 `(?<![0-9A-Za-z])` 边界，型号自带的加号（`三星S24+`、`Turbo+`、`Pro+`）不会被读成内存组合——`三星S24+ 5G 256G` 不再被识别成 `4+5`、`三星S24+ 128G` 不再被识别成 `4+128`；`5G` / `4G` 这类通信频段不满足任何分支，「红米15R 5G 6+128G白色 电池100% 边框有小磕碰 保修到2027年1月16号」识别为 `6+128` 而不是 `5`；② 粘连型号兜底：新增 `_PHONE_MODEL_SUFFIX_RE = \d\s*(?:promax|pro|plus)(?![a-z])`，在品类判定链末尾兜底，「18promax256g红色」「17promax」「16plus」不再落进「其他/其他」；③ 品类唯一入口：新增 `_resolve_product_category()`，商品详情、保存目录命名、媒体清单预览三处全部改为调用同一函数，规则改动后三处结果必然一致；④ 新增 [tools/vision_ocr.swift](tools/vision_ocr.swift)（4.2KB 纯文本）：直接调用 macOS Vision `VNRecognizeTextRequest`（`zh-Hans`/`zh-Hant`/`en`）+ AVFoundation 抽帧，图片逐行识别、视频均匀抽 6 帧并输出 JSON，不联网、不装第三方模型、零 pip 依赖；⑤ 工具链缓存：`_ocr_tool_binary()` 首次使用时 `swiftc -O` 编译到 `temp/vision_ocr`，源码 mtime 更新自动重编译，非 macOS 或 `OCR_ENABLED=0` 时整段跳过且只提示一次；⑥ 字段提取容错：`_ocr_lines()` 视频多帧优先返回含「关于本机/关于手机/设备信息/系统信息」的那一帧，`_ocr_field()` 兼容「标签:值」同行与上下两行排版并忽略字间距，`_ocr_size_near()` 要求值所在行是纯数值行（机型行里的 `5G` 不会被当成运行内存），`_ocr_memory_label()` 统一输出 `6+128` 口径，`_ocr_split_brand()` 按品牌别名把 `Redmi 15R 5G` 拆成「红米 + 15R 5G」；⑦ 防造假机型：`_ocr_about_from_lines()` 要求型号主体含数字且不含成色/容量词，只有型号代码（如 `M2102K1AC`）时必须能在型号库里查到（`_brand_token_known()`）才认，否则宁可放弃；⑧ 电池与容量口径：`_ocr_battery_health()` 只认带 `%` 且 ≤100 的健康度（`电池容量 5000 mAh` 是设计容量、不写进 `关于本机`），`_OCR_CAPACITY_LABELS` 补上 iOS 的「容量」，iPhone 关于本机也能读到 `256 GB`；⑨ 型号库反填：`_backfill_brand_model()` 识别成功即把词条插到 `config/brands_models.txt` 对应品牌行首（已存在跳过、临时文件 + `os.replace` 原子落盘、写后 `_invalidate_brand_caches()` 立即生效），本轮型号库由 26 品牌 2116 条扩到 2147 条（净增 31：苹果 +21、荣耀/红米/vivo/iQOO/小米 各 +2）；⑩ 设备配置改 JSON 优先：新增 `_resolve_product_about()`，读取顺序为「商品 JSON 的 `关于本机` → 本地 `商品信息.json` 的 `关于本机` → 商品描述兜底（描述型号只记作 `描述型号`、不当真实机型）」，只有 JSON 给不出真实机型且目录里确实有媒体时才触发 OCR（最多 4 张图 + 1 段视频、命中即停），JSON 一定有而图片/视频不一定有，因此不再依赖媒体存在；⑪ 命名与回写：`_save_media_files()` 下载完成后解析 about → `_about_name_source()` 用真实机型顶替型号段（描述里已有带数字的有效型号时原样不动）→ `_rename_product_folder()` 改名并按新目录重算媒体相对地址 → `_update_source_product_images(..., about)` 把 `关于本机` 写回源商品 JSON；新增 `_find_product_folder_by_id()` 按 `.product_id` 标记找回旧目录，`_prepare_product_folder()` 在旧目录与新名称不一致且新目录不存在时自动迁移，命名规则升级后不再出现两份目录；`_product_media_urls()` 返回值新增「关于本机」字典（第 4 位），媒体清单预览目录与实际保存目录一致；⑫ 清理与例外：移除 54MB `tools/cloudflared/windows/cloudflared.exe`（run.bat 缺失时走 `install_cloudflared` 自动下载，脚本零改动），`.gitignore` 由 `tools/` 改为 `tools/*` 并新增 `!tools/vision_ocr.swift` 例外，让 OCR 源码随仓库分发、其余第三方工具链仍不入库；⑬ 文档与版本：README.md 与 skill.md 逐字节一致，skill.docx 由 skill.md 重新生成，run.sh / run.bat 本次零改动、版本仍统一从 README 首条 `### vX.X.X` 读取（PY-CORE-022），`test/code_style_check.py` 16 项全通过总计问题 0，`python -m py_compile main.py` 与 AST 解析通过，`/api/changelog` 全量 500 个版本字段级复核：空 `changes` 0、`commit` 非真实哈希 0、占位符 0、变更项缺字段 0
 
 #### 更新内容: 识别口径统一 + macOS 原生离线 OCR 关于本机链路
@@ -14047,7 +14142,7 @@ if (searchType === 'description') {
 
 ### v5.0.9.61 (2026-09-14) - 🎯 **移动端真机闪屏+联动失效精准修复** - 点击序列号后表0数据消失/闪屏/联动失效三重问题彻底解决
 
-> **Commit**: 2e3d4428 (已提交到本地)
+> **Commit**: 2e3d4428
 
 **变更统计**: +2行 -2行
 
