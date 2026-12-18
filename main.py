@@ -4625,12 +4625,29 @@ def _cl_synthesize_empty_changes(changelog, head_commit):
         synthesized.append(version)
     if synthesized: logger.warning(f'[api_changelog] 已为{len(synthesized)}个空 changes 版本合成记录: {synthesized[:20]}')
     return changelog
+def _cl_pick_version_commit(version, commit_text, subjects, head_commit):
+    """从多哈希串里挑版本标记提交：优先标题含版本号的哈希，其次首个哈希，最后回退 HEAD"""
+    hashes = [h for h in re.split(r'\s*,\s*', _sanitize_commit(commit_text)) if h]
+    if not hashes: return head_commit
+    if len(hashes) == 1: return hashes[0]
+    tag = f'v{version}'.lower()
+    for commit_hash in hashes:
+        if tag in (subjects.get(commit_hash) or '').lower(): return commit_hash
+    return hashes[0]
 def _cl_apply_invariants(changelog, head_commit):
-    """阶段6：终局不变式——changes 非空、meta 零占位符，坏数据按真实 Git 元信息兜底"""
+    """阶段6：终局不变式——changes 非空、meta 零占位符、commit 为单一真实哈希"""
     fixed = []
+    all_hashes = sorted({h for entry in changelog
+                         for h in re.split(r'\s*,\s*', _sanitize_commit((entry.get('meta') or {}).get('commit')))
+                         if h})
+    subjects, _dates = _git_subjects(all_hashes) if all_hashes else ({}, {})
+        # 一次批量读取全部候选提交标题，避免逐条启动子进程
     for entry in changelog:
         meta = entry.get('meta')
         if not isinstance(meta, dict): meta = entry['meta'] = {}
+        single_commit = _cl_pick_version_commit(entry.get('version'), meta.get('commit'), subjects, head_commit)
+        if single_commit != _clean_value(meta.get('commit')):
+            meta['commit'] = single_commit; fixed.append(f'{entry.get("version")}#meta.commit')
         fallback_commit = _clean_value(meta.get('commit')) or head_commit
         fallbacks = {'commit': fallback_commit,
                      'fix_date': _clean_value(entry.get('date')) or datetime.now().strftime('%Y-%m-%d'),
