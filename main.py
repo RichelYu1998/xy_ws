@@ -1869,6 +1869,8 @@ _LOCAL_MODEL_MAX_LEN = 24; _LOCAL_MODEL_MIN_LEN = 3
 _LOCAL_MODEL_LETTER_RE = re.compile(r'[a-z]'); _BRAND_MODEL_CACHE = {'stamp': None, 'rules': None}
 _BRAND_SOURCES_CACHE = {'stamp': None, 'config': None}; _BRAND_MODEL_ENDPOINT_STATE = {}
 _BRAND_STRIP_WORDS_CACHE = {'stamp': None, 'words': None}
+# 中英对照词表（英文源标题里的品牌/设备词换成中文口径），同样按配置签名热读取
+_BRAND_TERMS_CACHE = {'stamp': None, 'terms': None}
 # 本地镜像缓存：联网下到的型号库原文落盘到 config/brand_model_cache/，断网时直接读缓存照常更新
 _BRAND_MODEL_CACHE_DIRNAME = 'brand_model_cache'
 # 每轮更新内的入口健康度：{入口: {'fail': 连续失败次数, 'err': 最后一次错误}}
@@ -2000,10 +2002,10 @@ def _brand_sources_config_file() -> str:
     if os.path.isfile(primary): return primary
     return os.path.join(config_dir, _BRAND_SOURCES_EXAMPLE_NAME)
 def _read_brand_sources_config() -> dict:
-    """热读取更新源配置，返回 {sources, urls, params, strip_words}，按文件签名缓存"""
+    """热读取更新源配置，返回 {sources, urls, params, strip_words, terms}，按文件签名缓存"""
     path = _brand_sources_config_file(); stamp = (path, _config_stamp(path)); cached = _BRAND_SOURCES_CACHE
     if cached['config'] is not None and cached['stamp'] == stamp: return cached['config']
-    config = {'sources': [], 'urls': [], 'params': dict(_BRAND_SOURCES_DEFAULT_PARAMS), 'strip_words': [], }
+    config = {'sources': [], 'urls': [], 'params': dict(_BRAND_SOURCES_DEFAULT_PARAMS), 'strip_words': [], 'terms': [], }
     if not os.path.isfile(path): return config
     try:
         section = ''
@@ -2020,6 +2022,9 @@ def _read_brand_sources_config() -> dict:
                 elif section == '参数':
                     key, _, value = line.partition('|')
                     if key.strip() and value.strip(): config['params'][key.strip()] = value.strip()
+                elif section == '中英对照':
+                    en, _, cn = line.partition('|')
+                    if en.strip() and cn.strip(): config['terms'].append((en.strip().lower(), cn.strip()))
                 elif section in ('清洗词', '标题清洗词'):
                     for word in line.replace(',', ' ').split(): config['strip_words'].append(word.lower())
     except Exception as e:  # [HANDLED]
@@ -2047,6 +2052,22 @@ def _brand_strip_words() -> tuple:
     words = _read_brand_sources_config()['strip_words']
     result = tuple(sorted((w for w in words if w), key=len, reverse=True))
     cached['stamp'] = stamp; cached['words'] = result; return result
+def _brand_terms() -> tuple:
+    """中英对照词表，返回编译好的 (正则, 中文) 列表，按英文词长度降序（smart tv 先于 tv 命中）"""
+    stamp = _config_stamp(_brand_sources_config_file()); cached = _BRAND_TERMS_CACHE
+    if cached['stamp'] == stamp and cached['terms'] is not None: return cached['terms']
+    pairs = []
+    for en, cn in _read_brand_sources_config()['terms']:
+        try: pairs.append((re.compile(r'(?<![a-z0-9])' + re.escape(en) + r'(?![a-z0-9])'), cn))
+        except re.error as e:  # [HANDLED]
+            _swallow_exc(f'中英对照词条编译失败 {en}', e)
+    result = tuple(sorted(pairs, key=lambda pair: -len(pair[0].pattern)))
+    cached['stamp'] = stamp; cached['terms'] = result; return result
+def _brand_term_translate(heading: str) -> str:
+    """英文源标题按中英对照换成中文口径（Mi TV 4A → 小米 电视 4A），后续清洗词才能剥干净"""
+    text = str(heading or '').lower()
+    for pattern, cn in _brand_terms(): text = pattern.sub(cn, text)
+    return text
 def _brand_model_token_valid(token: str) -> bool:
     """型号词条有效性：必须含数字，不带表格/方括号符号，不夹品牌词与通用设备词（手机/游戏手机/腾讯）"""
     token = str(token or '').strip().lower()
@@ -2173,20 +2194,31 @@ def _brand_pairs_for(key: str, rules: dict) -> list:
     if pairs is None: pairs = _brand_match_pairs(rules.get(key, ())); cache['pairs'][cache_key] = pairs
     return pairs
 def _brand_model_heading_brand(heading: str, default_brand: str) -> str:
-    """型号标题自带品牌（Redmi K70 / Galaxy S24）时以标题为准，否则用文件默认品牌"""
-    lower = str(heading or '').lower(); brand = default_brand; best_len = 0
-    for entry in _brand_rules().get('phone', ()):
+    """型号标题自带品牌（Redmi K70 / Galaxy S24）时以标题为准：先看前缀，再退到最长别名"""
+    lower = str(heading or '').lower(); entries = _brand_rules().get('phone', ())
+    prefix_brand = ''; prefix_len = 0
+    for entry in entries:
+        name = entry[0]; aliases = entry[1] if len(entry) > 1 else ()
+        for alias in aliases:
+            if alias and lower.startswith(alias) and len(alias) > prefix_len: prefix_len = len(alias); prefix_brand = name
+                # 标题以品牌词开头（小米 11 青春版 / Redmi K70）时直接采信，不让代号里的碎片（renoir 含 reno）抢走归属
+    if prefix_brand: return prefix_brand
+    brand = default_brand; best_len = 0
+    for entry in entries:
         name = entry[0]; aliases = entry[1] if len(entry) > 1 else ()
         for alias in aliases:
             if alias and alias in lower and len(alias) > best_len: best_len = len(alias); brand = name
     return brand
 def _brand_model_tokens(heading: str, default_brand: str) -> tuple:
-    """把一个型号标题拆成 (品牌, 型号词条)：剥掉代号括号、品牌前缀和版本后缀"""
-    brand = _brand_model_heading_brand(heading, default_brand); text = _BRAND_MODEL_INVISIBLE_RE.sub('', heading)
+    """把一个型号标题拆成 (品牌, 型号词条)：先把英文口径换成中文，再剥代号括号、品牌前缀和版本后缀"""
+    heading = _brand_term_translate(heading)
+    text = _BRAND_MODEL_INVISIBLE_RE.sub('', heading)
     text = _BRAND_MODEL_BRACKET_RE.sub(' ', text); text = _BRAND_MODEL_TICK_RE.sub(' ', text)
     text = _BRAND_MODEL_CHECKBOX_RE.sub(' ', text); text = _BRAND_MODEL_PAREN_RE.sub(' ', text)
     text = _BRAND_MODEL_TAIL_RE.sub('', text)
-    text = re.sub(r'\s+', ' ', text).strip().lower(); strip_words = _brand_strip_words(); tokens = []
+    text = re.sub(r'\s+', ' ', text).strip().lower(); brand = _brand_model_heading_brand(text, default_brand)
+        # 品牌归属只看清洗后的标题：代号写在括号里（小米 11 青春版 (renoir)），带括号判定会被 reno 这类碎片带偏
+    strip_words = _brand_strip_words(); tokens = []
     for part in _BRAND_MODEL_SLASH_RE.split(text):
         part = part.strip()
         if not part: continue

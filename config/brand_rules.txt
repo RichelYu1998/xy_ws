@@ -95,6 +95,10 @@
 [手机强标识]
 华为pocket
 huawei pocket
+# 华硕的两条产品线里，ROG Phone 与 ZenFone 是手机，其余 ROG 才是笔记本，靠强标识先于 laptop 关键词判定
+rog phone
+rog 游戏手机
+zenfone
 
 [裸型号兜底]
 ^(?:iphone\s*|ip\s*)?(?:1[0-9]|xs\s*max|xs|xr|se\d?)\s*(?:pro\s*max|pro|plus|max)?$|苹果
@@ -107,4 +111,4 @@ non_phone|watch,ipad,平板,macbook,笔记本,音箱,耳机,airpods,homepod,大�
 laptop|macbook,笔记本,游戏本,轻薄本,超级本,电脑,台式,主机,拯救者,小新,thinkpad,thinkbook,机械革命,极光x,幻16,天选,雷神,神舟,rog,外星人,imac,matebook,magicbook,redmibook,小新air,小新pro,book,laptop
 tablet|ipad,平板,matepad,pad,tab,y700,小新pad,平板电脑
 watch|watch,手表,腕表,手环,iwatch,band,gt2,gt3,gt4,gt5
-smart|音箱,耳机,airpods,homepod,相机,镜头,键盘,鼠标,充电器,手机壳,保护壳,配件,显示器,投影,手柄,大疆,pocket,无人机,路由器,switch,游戏机,充电宝,数据线,gopro,运动相机
+smart|音箱,耳机,airpods,homepod,相机,镜头,键盘,鼠标,充电器,手机壳,保护壳,配件,显示器,投影,手柄,大疆,pocket,无人机,路由器,switch,游戏机,充电宝,数据线,gopro,运动相机,电视,智慧屏,智慧电视,电视盒子,激光电视

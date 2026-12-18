@@ -37,6 +37,8 @@ realme|realme,真我
 Nothing|nothing,cmf,无物
 乐视|乐视,letv
 酷派|酷派,coolpad
+华硕|华硕,asus,rog,zenfone
+360|360手机,奇酷,360os
 阶跃|阶跃,阶跃终端,stepfun,stepx,steps
 
 [笔记本]
