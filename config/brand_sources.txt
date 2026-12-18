@@ -32,6 +32,7 @@ smartisan.md|锤子
 nothing.md|Nothing
 letv.md|乐视
 coolpad.md|酷派
+apple_cn.md|苹果
 
 [入口]
 # 国内镜像优先（实测可达、走 CDN 不依赖直连 GitHub），任一通即可，按顺序兜底
